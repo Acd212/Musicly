@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Instala Musicly en el dispositivo conectado por adb.
+# Uso: scripts/instalar [ruta/al.apk]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=env.sh
+source "$ROOT/scripts/env.sh"
+
+APK="${1:-$ROOT/APK/app-debug.apk}"
+if [[ ! -f "$APK" ]]; then
+    echo "No existe $APK. Ejecuta antes: scripts/compilar" >&2
+    exit 1
+fi
+
+adb devices
+adb install -r "$APK"
+adb shell am start -n com.alvaro.musicly/.MainActivity

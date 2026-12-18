@@ -1,0 +1,115 @@
+package com.alvaro.musicly.data.local
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.alvaro.musicly.data.download.DownloadDao
+import com.alvaro.musicly.data.download.DownloadItem
+
+@Database(
+    entities = [
+        Song::class,
+        Favorite::class,
+        PlayEvent::class,
+        QueueItem::class,
+        QueueState::class,
+        Playlist::class,
+        PlaylistSong::class,
+        PlaylistYouTubeItem::class,
+        DownloadItem::class,
+    ],
+    version = 6,
+    exportSchema = true,
+)
+abstract class MusiclyDatabase : RoomDatabase() {
+
+    abstract fun songDao(): SongDao
+    abstract fun favoriteDao(): FavoriteDao
+    abstract fun historyDao(): HistoryDao
+    abstract fun queueDao(): QueueDao
+    abstract fun playlistDao(): PlaylistDao
+    abstract fun downloadDao(): DownloadDao
+
+    companion object {
+
+        /** v3 → v4: tabla de descargas (F4). El resto de la biblioteca se conserva. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `downloads` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `videoId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `uploader` TEXT NOT NULL,
+                        `thumbnailUrl` TEXT,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `format` TEXT NOT NULL,
+                        `bitrateKbps` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `progress` INTEGER NOT NULL,
+                        `downloadedBytes` INTEGER NOT NULL,
+                        `totalBytes` INTEGER NOT NULL,
+                        `error` TEXT,
+                        `savedPath` TEXT,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        /** v4 → v5: columna de género en las canciones (pestaña Géneros). */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `genre` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_genre` ON `songs` (`genre`)")
+            }
+        }
+
+        /** v5 → v6: elementos de YouTube dentro de las listas (sin descargar). */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `playlist_youtube` (
+                        `playlistId` INTEGER NOT NULL,
+                        `videoId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `uploader` TEXT NOT NULL,
+                        `thumbnailUrl` TEXT,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `position` INTEGER NOT NULL,
+                        PRIMARY KEY(`playlistId`, `videoId`),
+                        FOREIGN KEY(`playlistId`) REFERENCES `playlists`(`id`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_playlist_youtube_playlistId_position` " +
+                        "ON `playlist_youtube` (`playlistId`, `position`)",
+                )
+            }
+        }
+
+        @Volatile
+        private var instance: MusiclyDatabase? = null
+
+        fun getInstance(context: Context): MusiclyDatabase =
+            instance ?: synchronized(this) {
+                instance ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    MusiclyDatabase::class.java,
+                    "musicly.db",
+                )
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { instance = it }
+            }
+    }
+}

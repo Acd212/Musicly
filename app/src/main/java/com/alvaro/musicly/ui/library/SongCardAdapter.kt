@@ -1,0 +1,137 @@
+package com.alvaro.musicly.ui.library
+
+import android.content.res.ColorStateList
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.alvaro.musicly.R
+import com.alvaro.musicly.data.local.Song
+import com.alvaro.musicly.data.metadata.AlbumArtLoader
+import com.alvaro.musicly.databinding.ItemSongCardBinding
+import com.google.android.material.color.MaterialColors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/** Vista de biblioteca en tarjetas (cuadrícula de 2 columnas con carátula grande). */
+class SongCardAdapter(
+    private val scope: CoroutineScope,
+    private val albumArtLoader: AlbumArtLoader,
+    private val onClick: (Song) -> Unit,
+    private val onFavoriteClick: (Song) -> Unit,
+    private val onMoreClick: (Song, View) -> Unit,
+) : ListAdapter<SongListItem, SongCardAdapter.CardViewHolder>(Diff) {
+
+    private var currentMediaId: Long? = null
+
+    fun setCurrentMediaId(mediaId: Long?) {
+        if (currentMediaId == mediaId) return
+        val previous = currentMediaId
+        currentMediaId = mediaId
+        previous?.let(::positionOf)?.let(::notifyItemChanged)
+        mediaId?.let(::positionOf)?.let(::notifyItemChanged)
+    }
+
+    private fun positionOf(mediaId: Long): Int? =
+        currentList.indexOfFirst { it.song.mediaId == mediaId }.takeIf { it >= 0 }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CardViewHolder {
+        val binding = ItemSongCardBinding.inflate(
+            LayoutInflater.from(parent.context),
+            parent,
+            false,
+        )
+        return CardViewHolder(binding)
+    }
+
+    override fun onBindViewHolder(holder: CardViewHolder, position: Int) {
+        holder.bind(getItem(position))
+    }
+
+    override fun onViewRecycled(holder: CardViewHolder) {
+        holder.recycle()
+        super.onViewRecycled(holder)
+    }
+
+    inner class CardViewHolder(
+        private val binding: ItemSongCardBinding,
+    ) : RecyclerView.ViewHolder(binding.root) {
+
+        private var coverJob: Job? = null
+        private var boundMediaId: Long = -1
+
+        fun bind(item: SongListItem) {
+            val song = item.song
+            val context = binding.root.context
+            boundMediaId = song.mediaId
+            val isCurrent = song.mediaId == currentMediaId
+            binding.songCard.strokeColor = MaterialColors.getColor(
+                binding.songCard,
+                if (isCurrent) {
+                    com.google.android.material.R.attr.colorPrimary
+                } else {
+                    com.google.android.material.R.attr.colorOutline
+                },
+            )
+            binding.titleCard.text = song.title
+            binding.titleCard.setTextColor(
+                MaterialColors.getColor(
+                    binding.titleCard,
+                    if (isCurrent) {
+                        com.google.android.material.R.attr.colorPrimary
+                    } else {
+                        com.google.android.material.R.attr.colorOnSurface
+                    },
+                ),
+            )
+            binding.artistCard.text = song.artist
+            binding.favoriteCard.setImageResource(
+                if (item.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
+            )
+            binding.favoriteCard.contentDescription = context.getString(
+                if (item.isFavorite) R.string.remove_favorite else R.string.add_favorite,
+            )
+            binding.root.setOnClickListener { onClick(song) }
+            binding.root.setOnLongClickListener {
+                onMoreClick(song, binding.root)
+                true
+            }
+            binding.favoriteCard.setOnClickListener { onFavoriteClick(song) }
+
+            binding.coverCard.setImageDrawable(null)
+            binding.coverCard.visibility = View.GONE
+            binding.coverFallbackCard.visibility = View.VISIBLE
+            coverJob?.cancel()
+            coverJob = scope.launch {
+                val bitmap = albumArtLoader.load(song.mediaId, song.contentUri)
+                if (boundMediaId == song.mediaId) {
+                    if (bitmap != null) {
+                        binding.coverCard.setImageBitmap(bitmap)
+                        binding.coverCard.visibility = View.VISIBLE
+                        binding.coverFallbackCard.visibility = View.GONE
+                    } else {
+                        binding.coverCard.visibility = View.GONE
+                        binding.coverFallbackCard.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+
+        fun recycle() {
+            coverJob?.cancel()
+            coverJob = null
+            boundMediaId = -1
+        }
+    }
+
+    private object Diff : DiffUtil.ItemCallback<SongListItem>() {
+        override fun areItemsTheSame(oldItem: SongListItem, newItem: SongListItem) =
+            oldItem.song.mediaId == newItem.song.mediaId
+
+        override fun areContentsTheSame(oldItem: SongListItem, newItem: SongListItem) =
+            oldItem == newItem
+    }
+}

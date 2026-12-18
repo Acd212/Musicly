@@ -1,0 +1,597 @@
+package com.alvaro.musicly
+
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.Manifest
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.widget.Toast
+import androidx.activity.viewModels
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import coil.load
+import com.alvaro.musicly.data.metadata.AlbumArtLoader
+import com.alvaro.musicly.data.download.DownloadFormat
+import com.alvaro.musicly.data.local.AppSettings
+import com.alvaro.musicly.data.youtube.YouTubeVideo
+import com.alvaro.musicly.databinding.ActivityNowPlayingBinding
+import com.alvaro.musicly.databinding.DialogDownloadBinding
+import com.alvaro.musicly.databinding.DialogLyricsBinding
+import com.alvaro.musicly.playback.PlaybackService
+import com.alvaro.musicly.ui.nowplaying.NowPlayingViewModel
+import com.alvaro.musicly.util.formatDuration
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class NowPlayingActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityNowPlayingBinding
+    private val viewModel: NowPlayingViewModel by viewModels()
+    private val albumArtLoader by lazy { AlbumArtLoader(this) }
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var currentSongId: Long? = null
+    private var coverJob: Job? = null
+    private var lastPosition = -1L
+    private var lastTimerTitle: String? = null
+    private var pendingDownloadVideo: YouTubeVideo? = null
+
+    private val writePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val video = pendingDownloadVideo
+            pendingDownloadVideo = null
+            if (granted && video != null) {
+                showDownloadDialog(video)
+            } else {
+                Toast.makeText(this, R.string.write_permission_needed, Toast.LENGTH_LONG).show()
+            }
+        }
+
+    private val playerListener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = bindCurrent()
+        override fun onIsPlayingChanged(isPlaying: Boolean) = updatePlayPause()
+        override fun onPlaybackStateChanged(playbackState: Int) = updatePlayPause()
+        override fun onRepeatModeChanged(repeatMode: Int) = updateModes()
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = updateModes()
+        override fun onPlayerError(error: PlaybackException) {
+            Toast.makeText(this@NowPlayingActivity, R.string.youtube_error_playback, Toast.LENGTH_LONG)
+                .show()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityNowPlayingBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        binding.toolbar.setNavigationOnClickListener { finish() }
+        binding.toolbar.inflateMenu(R.menu.menu_now_playing)
+        binding.toolbar.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_favorite -> {
+                    currentSongId?.let(viewModel::toggleFavorite)
+                    true
+                }
+                R.id.action_queue -> {
+                    startActivity(Intent(this, QueueActivity::class.java))
+                    true
+                }
+                R.id.action_effects -> {
+                    startActivity(Intent(this, EffectsActivity::class.java))
+                    true
+                }
+                R.id.action_timer -> {
+                    showSleepTimerDialog()
+                    true
+                }
+                R.id.action_speed -> {
+                    showSpeedDialog()
+                    true
+                }
+                R.id.action_lyrics -> {
+                    val id = currentSongId
+                    if (id != null) {
+                        lifecycleScope.launch {
+                            showLyricsDialog(viewModel.loadLyrics(id))
+                        }
+                    } else {
+                        Toast.makeText(this, R.string.song_not_found, Toast.LENGTH_SHORT).show()
+                    }
+                    true
+                }
+                R.id.action_edit_tags -> {
+                    currentSongId?.let { id ->
+                        startActivity(
+                            Intent(this, EditTagsActivity::class.java)
+                                .putExtra(EditTagsActivity.EXTRA_SONG_ID, id),
+                        )
+                    } ?: Toast.makeText(this, R.string.song_not_found, Toast.LENGTH_SHORT).show()
+                    true
+                }
+                R.id.action_add_to_queue -> {
+                    val player = controller
+                    val mediaItem = player?.currentMediaItem
+                    if (player != null && mediaItem != null) {
+                        player.addMediaItem(mediaItem)
+                        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                        Toast.makeText(this, R.string.song_added_to_queue, Toast.LENGTH_SHORT).show()
+                    }
+                    true
+                }
+                R.id.action_download -> {
+                    onDownloadCurrent()
+                    true
+                }
+                R.id.action_search_metadata -> {
+                    currentSongId?.let { id ->
+                        startActivity(
+                            Intent(this, SearchMetadataActivity::class.java)
+                                .putExtra(SearchMetadataActivity.EXTRA_SONG_ID, id),
+                        )
+                    } ?: Toast.makeText(this, R.string.song_not_found, Toast.LENGTH_SHORT).show()
+                    true
+                }
+                else -> false
+            }
+        }
+
+        binding.npPlayPause.setOnClickListener {
+            val player = controller ?: return@setOnClickListener
+            when {
+                player.isPlaying -> player.pause()
+                player.playbackState == Player.STATE_IDLE -> {
+                    player.prepare()
+                    player.play()
+                }
+                else -> player.play()
+            }
+        }
+        binding.npPrevious.setOnClickListener { seekPrevious() }
+        binding.npNext.setOnClickListener { seekNext() }
+        binding.npArtist.setOnClickListener { openGroupInLibrary(MainActivity.EXTRA_OPEN_ARTIST) }
+        binding.npAlbum.setOnClickListener { openGroupInLibrary(MainActivity.EXTRA_OPEN_ALBUM) }
+        binding.npShuffle.setOnClickListener {
+            controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+        }
+        binding.npRepeat.setOnClickListener {
+            controller?.let { player ->
+                player.repeatMode = when (player.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+            }
+        }
+        binding.seekSlider.addOnChangeListener { _, value, fromUser ->
+            if (fromUser) controller?.seekTo(value.toLong())
+        }
+
+        observeFavorites()
+        connectController()
+        observeProgress()
+    }
+
+    override fun onDestroy() {
+        coverJob?.cancel()
+        controller?.removeListener(playerListener)
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controller = null
+        controllerFuture = null
+        super.onDestroy()
+    }
+
+    private fun connectController() {
+        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+        controllerFuture = MediaController.Builder(this, token).buildAsync()
+        controllerFuture?.addListener({
+            controller = controllerFuture?.get()?.also { it.addListener(playerListener) }
+            if (controller?.currentMediaItem == null) {
+                finish()
+            } else {
+                bindCurrent()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun observeFavorites() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.favoriteIds.collect { ids ->
+                    currentSongId?.let { updateFavorite(ids.contains(it)) }
+                }
+            }
+        }
+    }
+
+    private fun observeProgress() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    updateProgress()
+                    updateTimerMenu()
+                    delay(500)
+                }
+            }
+        }
+    }
+
+    private fun bindCurrent() {
+        val player = controller ?: return
+        val item = player.currentMediaItem ?: return
+
+        currentSongId = item.mediaId.toLongOrNull()
+        val isLocal = currentSongId != null
+        val isYouTube = item.mediaId.startsWith("yt:")
+        binding.toolbar.menu.findItem(R.id.action_favorite)?.isVisible = isLocal
+        binding.toolbar.menu.findItem(R.id.action_lyrics)?.isVisible = isLocal
+        binding.toolbar.menu.findItem(R.id.action_edit_tags)?.isVisible = isLocal
+        binding.toolbar.menu.findItem(R.id.action_search_metadata)?.isVisible = isLocal
+        binding.toolbar.menu.findItem(R.id.action_download)?.isVisible = isYouTube
+        binding.npTitle.text = item.mediaMetadata.title
+        binding.npArtist.text = item.mediaMetadata.artist
+        binding.npAlbum.text = item.mediaMetadata.albumTitle
+        binding.npAlbum.visibility =
+            if (item.mediaMetadata.albumTitle.isNullOrBlank()) View.GONE else View.VISIBLE
+
+        val duration = player.duration.coerceAtLeast(0)
+        // Primero se reinicia el valor para que nunca quede fuera del nuevo rango
+        // del Slider (Material lanza IllegalStateException al dibujar si value > valueTo).
+        binding.seekSlider.value = 0f
+        binding.seekSlider.valueTo = if (duration > 0) duration.toFloat() else 1f
+        binding.currentTime.text = formatDuration(0)
+        binding.totalTime.text = formatDuration(duration)
+
+        loadCover(item)
+        updatePlayPause()
+        updateModes()
+        currentSongId?.let { id -> updateFavorite(viewModel.favoriteIds.value.contains(id)) }
+    }
+
+    private fun loadCover(item: MediaItem) {
+        val mediaId = item.mediaId.toLongOrNull()
+        val uri = item.localConfiguration?.uri?.toString()
+        val artworkUri = item.mediaMetadata.artworkUri?.toString()
+        coverJob?.cancel()
+
+        if (mediaId != null && uri != null) {
+            coverJob = lifecycleScope.launch {
+                val bitmap = albumArtLoader.load(mediaId, uri)
+                if (bitmap != null) {
+                    binding.coverArt.setImageBitmap(bitmap)
+                    binding.coverArt.visibility = View.VISIBLE
+                    binding.coverFallback.visibility = View.GONE
+                } else {
+                    binding.coverArt.visibility = View.GONE
+                    binding.coverFallback.visibility = View.VISIBLE
+                }
+            }
+        } else if (artworkUri != null) {
+            // Miniatura de YouTube (u otra imagen remota).
+            binding.coverArt.visibility = View.VISIBLE
+            binding.coverFallback.visibility = View.GONE
+            binding.coverArt.load(artworkUri) {
+                crossfade(false)
+                listener(
+                    onError = { _, _ ->
+                        binding.coverArt.visibility = View.GONE
+                        binding.coverFallback.visibility = View.VISIBLE
+                    },
+                )
+            }
+        } else {
+            binding.coverArt.setImageDrawable(null)
+            binding.coverArt.visibility = View.GONE
+            binding.coverFallback.visibility = View.VISIBLE
+        }
+    }
+
+    private fun updateProgress() {
+        val player = controller ?: return
+        val duration = player.duration
+        if (duration > 0) {
+            val newTo = duration.toFloat()
+            if (binding.seekSlider.valueTo != newTo) {
+                binding.seekSlider.value = 0f
+                binding.seekSlider.valueTo = newTo
+                lastPosition = -1L
+            }
+            val position = player.currentPosition.coerceIn(0L, duration)
+            // Evita invalidaciones de accesibilidad cada 500 ms con el mismo valor.
+            if (position != lastPosition) {
+                lastPosition = position
+                binding.seekSlider.value = position.toFloat().coerceIn(0f, newTo)
+                binding.currentTime.text = formatDuration(position)
+            }
+            binding.totalTime.text = formatDuration(duration)
+        }
+    }
+
+    private fun updatePlayPause() {
+        val player = controller ?: return
+        val playing = player.isPlaying
+        binding.npPlayPause.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        binding.npPlayPause.contentDescription = getString(if (playing) R.string.pause else R.string.play)
+    }
+
+    private fun updateModes() {
+        val player = controller ?: return
+
+        val shuffle = player.shuffleModeEnabled
+        binding.npShuffle.alpha = if (shuffle) 1f else 0.5f
+        binding.npShuffle.contentDescription =
+            getString(if (shuffle) R.string.shuffle_on else R.string.shuffle_off)
+
+        val repeatMode = player.repeatMode
+        binding.npRepeat.setImageResource(
+            if (repeatMode == Player.REPEAT_MODE_ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat,
+        )
+        binding.npRepeat.alpha = if (repeatMode == Player.REPEAT_MODE_OFF) 0.5f else 1f
+        binding.npRepeat.contentDescription = getString(
+            when (repeatMode) {
+                Player.REPEAT_MODE_ONE -> R.string.repeat_one
+                Player.REPEAT_MODE_ALL -> R.string.repeat_all
+                else -> R.string.repeat_off
+            },
+        )
+    }
+
+    private fun openGroupInLibrary(extra: String) {
+        if (currentSongId == null) return
+        val metadata = controller?.currentMediaItem?.mediaMetadata ?: return
+        val value = when (extra) {
+            MainActivity.EXTRA_OPEN_ARTIST -> metadata.artist?.toString()
+            else -> metadata.albumTitle?.toString()
+        }?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(extra, value),
+        )
+    }
+
+    private fun onDownloadCurrent() {
+        val item = controller?.currentMediaItem ?: return
+        if (!item.mediaId.startsWith("yt:")) return
+        val videoId = item.mediaId.removePrefix("yt:")
+        val video = YouTubeVideo(
+            videoId = videoId,
+            url = "https://www.youtube.com/watch?v=$videoId",
+            title = item.mediaMetadata.title?.toString().orEmpty(),
+            uploader = item.mediaMetadata.artist?.toString().orEmpty(),
+            durationSeconds = (item.mediaMetadata.durationMs ?: 0L) / 1000,
+            thumbnailUrl = item.mediaMetadata.artworkUri?.toString(),
+        )
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadVideo = video
+            writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        showDownloadDialog(video)
+    }
+
+    private fun showDownloadDialog(video: YouTubeVideo) {
+        val app = application as MusiclyApp
+        val settings = app.settings
+        val dialogBinding = DialogDownloadBinding.inflate(layoutInflater)
+        dialogBinding.downloadTitle.text = video.title
+        dialogBinding.formatMp3.isChecked = settings.downloadFormat == AppSettings.FORMAT_MP3
+        dialogBinding.formatOriginal.isChecked = settings.downloadFormat != AppSettings.FORMAT_MP3
+        val bitrateValues = intArrayOf(128, 192, 256, 320)
+        val bitrateLabels = bitrateValues.map { getString(R.string.download_bitrate_option, it) }
+        dialogBinding.bitrateDropdown.setAdapter(
+            android.widget.ArrayAdapter(
+                this,
+                android.R.layout.simple_list_item_1,
+                bitrateLabels,
+            ),
+        )
+        val currentBitrate = bitrateValues
+            .indexOf(settings.downloadBitrateKbps).takeIf { it >= 0 } ?: 1
+        dialogBinding.bitrateDropdown.setText(bitrateLabels[currentBitrate], false)
+        val updateBitrate = {
+            val enabled = dialogBinding.formatMp3.isChecked
+            dialogBinding.bitrateLayout.isEnabled = enabled
+            dialogBinding.bitrateLayout.alpha = if (enabled) 1f else 0.4f
+        }
+        updateBitrate()
+        dialogBinding.formatGroup.setOnCheckedChangeListener { _, _ -> updateBitrate() }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.download_dialog_title)
+            .setView(dialogBinding.root)
+            .setPositiveButton(R.string.download) { _, _ ->
+                val format = if (dialogBinding.formatMp3.isChecked) {
+                    DownloadFormat.MP3
+                } else {
+                    DownloadFormat.ORIGINAL
+                }
+                val bitrate = bitrateValues
+                    .getOrNull(bitrateLabels.indexOf(dialogBinding.bitrateDropdown.text.toString()))
+                    ?: 192
+                lifecycleScope.launch {
+                    try {
+                        app.downloadRepository.enqueue(video, format, bitrate)
+                        Toast.makeText(
+                            this@NowPlayingActivity,
+                            R.string.download_enqueued,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(
+                            this@NowPlayingActivity,
+                            getString(
+                                R.string.download_prepare_error,
+                                e.message ?: e.javaClass.simpleName,
+                            ),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun seekPrevious() {
+        val player = controller ?: return
+        if (player.currentPosition > 3_000) {
+            player.seekTo(0)
+            return
+        }
+        if (player.hasPreviousMediaItem()) {
+            player.seekToPreviousMediaItem()
+            return
+        }
+        lifecycleScope.launch { playAdjacentFromLibrary(-1) }
+    }
+
+    private fun seekNext() {
+        val player = controller ?: return
+        if (player.hasNextMediaItem()) {
+            player.seekToNextMediaItem()
+            return
+        }
+        lifecycleScope.launch { playAdjacentFromLibrary(1) }
+    }
+
+    /** Añade y reproduce la canción vecina de la biblioteca cuando la cola no tiene más. */
+    private suspend fun playAdjacentFromLibrary(offset: Int) {
+        val player = controller ?: return
+        val currentId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val songs = viewModel.allSongs()
+        val index = songs.indexOfFirst { it.mediaId == currentId }
+        if (index < 0) return
+        val target = (index + offset).coerceIn(0, songs.lastIndex)
+        if (target == index) return
+        val song = songs[target]
+        val item = MediaItem.Builder()
+            .setMediaId(song.mediaId.toString())
+            .setUri(song.contentUri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .setArtist(song.artist)
+                    .setAlbumTitle(song.album)
+                    .build(),
+            )
+            .build()
+        val currentIndex = player.currentMediaItemIndex
+        val existing = (0 until player.mediaItemCount).firstOrNull { i ->
+            player.getMediaItemAt(i).mediaId == song.mediaId.toString() &&
+                if (offset < 0) i < currentIndex else i > currentIndex
+        }
+        if (existing != null) {
+            player.seekTo(existing, 0L)
+            player.play()
+            return
+        }
+        val insertAt = (if (offset < 0) currentIndex else currentIndex + 1)
+            .coerceIn(0, player.mediaItemCount)
+        player.addMediaItem(insertAt, item)
+        player.seekTo(insertAt, 0L)
+        player.play()
+    }
+
+    private fun showSpeedDialog() {
+        val player = controller ?: return
+        val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        val labels = speeds.map {
+            getString(R.string.speed_option, it.toString().removeSuffix(".0"))
+        }.toTypedArray()
+        val current = player.playbackParameters.speed
+        val checked = speeds.indexOfFirst { kotlin.math.abs(it - current) < 0.01f }
+            .takeIf { it >= 0 } ?: 2
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.speed_title)
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                player.setPlaybackSpeed(speeds[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showLyricsDialog(lyrics: String?) {
+        val dialogBinding = DialogLyricsBinding.inflate(layoutInflater)
+        dialogBinding.lyricsText.text = lyrics ?: getString(R.string.lyrics_empty)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.lyrics_title)
+            .setView(dialogBinding.root)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun updateTimerMenu() {
+        val remaining = PlaybackService.instance?.sleepTimerRemainingMs() ?: 0L
+        val item = binding.toolbar.menu.findItem(R.id.action_timer) ?: return
+        val title = if (remaining > 0) {
+            getString(R.string.timer_active, formatDuration(remaining))
+        } else {
+            getString(R.string.sleep_timer)
+        }
+        if (title != lastTimerTitle) {
+            lastTimerTitle = title
+            item.title = title
+        }
+    }
+
+    private fun showSleepTimerDialog() {
+        val remaining = PlaybackService.instance?.sleepTimerRemainingMs() ?: 0L
+        val active = remaining > 0
+        val minuteOptions = intArrayOf(5, 10, 15, 30, 60)
+        val labels = buildList {
+            if (active) add(getString(R.string.timer_disable))
+            minuteOptions.forEach { add(getString(R.string.timer_minutes, it)) }
+        }.toTypedArray()
+        val offset = if (active) 1 else 0
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.sleep_timer)
+            .setItems(labels) { dialog, which ->
+                if (active && which == 0) {
+                    PlaybackService.instance?.cancelSleepTimer()
+                    Toast.makeText(this, R.string.timer_cancelled, Toast.LENGTH_SHORT).show()
+                } else {
+                    val minutes = minuteOptions[which - offset]
+                    PlaybackService.instance?.setSleepTimer(minutes)
+                    Toast.makeText(
+                        this,
+                        getString(R.string.timer_set, minutes),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                updateTimerMenu()
+                dialog.dismiss()
+            }
+            .show()
+    }
+
+    private fun updateFavorite(isFavorite: Boolean) {
+        binding.toolbar.menu.findItem(R.id.action_favorite)?.apply {
+            setIcon(if (isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border)
+            title = getString(if (isFavorite) R.string.remove_favorite else R.string.add_favorite)
+        }
+    }
+}

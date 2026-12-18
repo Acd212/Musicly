@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Actualiza NewPipe Extractor (el extractor de YouTube) en app/build.gradle.kts.
+# Uso:
+#   scripts/actualizar-newpipe              # consulta JitPack y usa la última versión
+#   scripts/actualizar-newpipe v0.27.2       # fija una versión concreta
+#   scripts/actualizar-newpipe --build      # compila la release al terminar
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_FILE="$ROOT/app/build.gradle.kts"
+METADATA_URL="https://jitpack.io/com/github/teamnewpipe/NewPipeExtractor/maven-metadata.xml"
+
+DO_BUILD=false
+VERSION=""
+for arg in "$@"; do
+    case "$arg" in
+        --build) DO_BUILD=true ;;
+        v*) VERSION="$arg" ;;
+        [0-9]*) VERSION="v$arg" ;;
+        *)
+            echo "Argumento no reconocido: $arg" >&2
+            exit 1
+            ;;
+    esac
+done
+
+CURRENT="$(grep -oP 'val newPipeVersion = "\K[^"]+' "$BUILD_FILE")"
+if [[ -z "$VERSION" ]]; then
+    echo "Consultando la última versión en JitPack…"
+    LATEST="$(curl -fsSL --max-time 25 "$METADATA_URL" \
+        | tr -d '\r' \
+        | grep -oP '(?<=<version>)v[0-9.]+(?=</version>)' \
+        | sort -V \
+        | tail -1)"
+    if [[ -z "$LATEST" ]]; then
+        echo "No se pudo consultar JitPack. Indica la versión: scripts/actualizar-newpipe vX.Y.Z" >&2
+        exit 1
+    fi
+    VERSION="$LATEST"
+fi
+
+echo "Versión actual: $CURRENT"
+echo "Nueva versión:  $VERSION"
+if [[ "$CURRENT" == "$VERSION" ]]; then
+    echo "Ya está actualizada."
+else
+    sed -i "s|val newPipeVersion = \"[^\"]*\"|val newPipeVersion = \"$VERSION\"|" "$BUILD_FILE"
+    echo "Actualizado en app/build.gradle.kts"
+fi
+
+if $DO_BUILD; then
+    "$ROOT/scripts/compilar" assembleRelease
+fi

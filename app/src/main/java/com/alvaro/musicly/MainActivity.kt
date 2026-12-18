@@ -1,0 +1,1134 @@
+package com.alvaro.musicly
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Intent
+import android.app.RecoverableSecurityException
+import android.content.IntentSender
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.text.format.Formatter
+import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.widget.doAfterTextChanged
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.alvaro.musicly.data.local.AllFilesAccess
+import com.alvaro.musicly.data.local.AppSettings
+import com.alvaro.musicly.data.local.PlaylistSummary
+import com.alvaro.musicly.data.local.Song
+import com.alvaro.musicly.data.local.StorageAccess
+import com.alvaro.musicly.data.metadata.AlbumArtLoader
+import com.alvaro.musicly.databinding.ActivityMainBinding
+import com.alvaro.musicly.databinding.DialogEditTextBinding
+import com.alvaro.musicly.playback.PlaybackService
+import com.alvaro.musicly.ui.common.MiniPlayerCoverLoader
+import com.alvaro.musicly.ui.library.GroupAdapter
+import com.alvaro.musicly.ui.library.GroupEntry
+import com.alvaro.musicly.ui.library.GroupSelection
+import com.alvaro.musicly.ui.library.LibraryFilter
+import com.alvaro.musicly.ui.library.LibraryTab
+import com.alvaro.musicly.ui.library.LibraryViewModel
+import com.alvaro.musicly.ui.library.SongAdapter
+import com.alvaro.musicly.ui.library.SongCardAdapter
+import com.alvaro.musicly.ui.library.SongListItem
+import com.alvaro.musicly.ui.playlists.PlaylistAdapter
+import com.alvaro.musicly.ui.playlists.PlaylistsViewModel
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
+import com.google.common.util.concurrent.ListenableFuture
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private val viewModel: LibraryViewModel by viewModels()
+    private val albumArtLoader by lazy { AlbumArtLoader(this) }
+    private val storageAccess by lazy { StorageAccess(this) }
+    private lateinit var adapter: SongAdapter
+    private lateinit var cardAdapter: SongCardAdapter
+    private lateinit var groupAdapter: GroupAdapter
+    private lateinit var playlistAdapter: PlaylistAdapter
+    private val playlistsViewModel: PlaylistsViewModel by viewModels()
+    private var currentGroups: List<GroupEntry> = emptyList()
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+    private var currentSongs: List<SongListItem> = emptyList()
+    private var restoringQueue = false
+    private val miniCoverLoader by lazy {
+        MiniPlayerCoverLoader(
+            lifecycleScope,
+            albumArtLoader,
+            binding.miniPlayer.miniCover,
+            binding.miniPlayer.miniCoverFallback,
+        )
+    }
+    private var pendingDeleteSong: Song? = null
+    private var pendingSdDeleteSong: Song? = null
+
+    private val sdTreeDeleteLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val song = pendingSdDeleteSong
+            pendingSdDeleteSong = null
+            if (uri == null || song == null) return@registerForActivityResult
+            storageAccess.rememberTree(uri)
+            if (storageAccess.needsAccess(song.filePath)) {
+                Toast.makeText(this, R.string.sd_access_wrong_folder, Toast.LENGTH_LONG).show()
+            } else {
+                deleteSong(song)
+            }
+        }
+
+    private val deleteRequestLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val song = pendingDeleteSong
+            pendingDeleteSong = null
+            if (song != null && result.resultCode == RESULT_OK) {
+                finishSongDeletion(song)
+            } else if (song != null) {
+                Toast.makeText(this, R.string.song_delete_cancelled, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+    private val audioPermission: String
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            if (result[audioPermission] == true) onPermissionGranted() else showPermissionDenied()
+        }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            updateMiniPlayer()
+            if (!isPlaying) persistQueue()
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (!restoringQueue) {
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                    mediaItem?.mediaId?.toLongOrNull()?.let(viewModel::recordPlay)
+                }
+                persistQueue()
+            }
+            updateMiniPlayer()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY && restoringQueue) restoringQueue = false
+            updateMiniPlayer()
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            updateMiniPlayer()
+            persistQueue()
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            updateMiniPlayer()
+            persistQueue()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // El splash del tema de arranque se sustituye por el tema normal.
+        setTheme(R.style.Theme_Musicly)
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        adapter = SongAdapter(
+            scope = lifecycleScope,
+            albumArtLoader = albumArtLoader,
+            onClick = { song ->
+                val index = currentSongs.indexOfFirst { it.song.mediaId == song.mediaId }.coerceAtLeast(0)
+                play(currentSongs.map { it.song }, index)
+            },
+            onFavoriteClick = viewModel::toggleFavorite,
+            onMoreClick = { song, anchor -> showSongMenu(anchor, song) },
+        )
+        binding.songList.adapter = adapter
+        cardAdapter = SongCardAdapter(
+            scope = lifecycleScope,
+            albumArtLoader = albumArtLoader,
+            onClick = { song ->
+                val index = currentSongs.indexOfFirst { it.song.mediaId == song.mediaId }.coerceAtLeast(0)
+                play(currentSongs.map { it.song }, index)
+            },
+            onFavoriteClick = viewModel::toggleFavorite,
+            onMoreClick = { song, anchor -> showSongMenu(anchor, song) },
+        )
+
+        groupAdapter = GroupAdapter(
+            scope = lifecycleScope,
+            albumArtLoader = albumArtLoader,
+            onClick = { entry ->
+                viewModel.openGroup(entry)
+                binding.searchInput.text?.clear()
+                hideKeyboard()
+            },
+        )
+        binding.groupList.adapter = groupAdapter
+        playlistAdapter = PlaylistAdapter(
+            onClick = { summary ->
+                startActivity(
+                    Intent(this, PlaylistDetailActivity::class.java)
+                        .putExtra(PlaylistDetailActivity.EXTRA_ID, summary.playlist.id)
+                        .putExtra(PlaylistDetailActivity.EXTRA_NAME, summary.playlist.name),
+                )
+            },
+            onMore = ::showPlaylistMenu,
+        )
+        binding.playlistList.adapter = playlistAdapter
+        binding.fabNewPlaylist.setOnClickListener { showPlaylistEditDialog(null) }
+        binding.groupBack.setOnClickListener { viewModel.clearGroup() }
+        binding.libraryTabs.addOnTabSelectedListener(
+            object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
+                override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) {
+                    val newTab = when (tab.position) {
+                        1 -> LibraryTab.PLAYLISTS
+                        2 -> LibraryTab.ALBUMS
+                        3 -> LibraryTab.ARTISTS
+                        4 -> LibraryTab.GENRES
+                        5 -> LibraryTab.FOLDERS
+                        else -> LibraryTab.SONGS
+                    }
+                    // La sincronización programática del tab no debe limpiar el grupo abierto.
+                    if (viewModel.tab.value != newTab) viewModel.setTab(newTab)
+                }
+
+                override fun onTabUnselected(tab: com.google.android.material.tabs.TabLayout.Tab) = Unit
+                override fun onTabReselected(tab: com.google.android.material.tabs.TabLayout.Tab) = Unit
+            },
+        )
+
+        binding.scanButton.setOnClickListener { ensurePermissionAndScan() }
+        binding.searchInput.doAfterTextChanged { text ->
+            viewModel.setQuery(text?.toString().orEmpty())
+        }
+        binding.filterChips.setOnCheckedStateChangeListener { _, checkedIds ->
+            val filter = when {
+                checkedIds.contains(R.id.chipFavorites) -> LibraryFilter.FAVORITES
+                checkedIds.contains(R.id.chipRecent) -> LibraryFilter.RECENT
+                checkedIds.contains(R.id.chipMostPlayed) -> LibraryFilter.MOST_PLAYED
+                else -> LibraryFilter.ALL
+            }
+            viewModel.setFilter(filter)
+        }
+        binding.toolbar.inflateMenu(R.menu.menu_main)
+        updateViewModeMenuItem()
+        binding.toolbar.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_youtube -> {
+                    startActivity(Intent(this, YouTubeActivity::class.java))
+                    true
+                }
+                R.id.action_queue -> {
+                    startActivity(Intent(this, QueueActivity::class.java))
+                    true
+                }
+                R.id.action_downloads -> {
+                    startActivity(Intent(this, DownloadsActivity::class.java))
+                    true
+                }
+                R.id.action_settings -> {
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                    true
+                }
+                R.id.action_history -> {
+                    startActivity(Intent(this, HistoryActivity::class.java))
+                    true
+                }
+                R.id.action_view_mode -> {
+                    toggleViewMode()
+                    true
+                }
+                else -> false
+            }
+        }
+        binding.miniPlayer.miniPlayPause.setOnClickListener {
+            val player = controller ?: return@setOnClickListener
+            when {
+                player.isPlaying -> player.pause()
+                player.playbackState == Player.STATE_IDLE -> {
+                    player.prepare()
+                    player.play()
+                }
+                else -> player.play()
+            }
+        }
+        binding.miniPlayer.miniPrevious.setOnClickListener { seekPrevious() }
+        binding.miniPlayer.miniNext.setOnClickListener { seekNext() }
+        binding.miniPlayer.miniClose.setOnClickListener { closeMiniPlayer() }
+        binding.miniPlayer.root.setOnClickListener {
+            startActivity(Intent(this, NowPlayingActivity::class.java))
+        }
+
+        requestNotificationPermissionIfNeeded()
+        connectController()
+        observeLibrary()
+        handleOpenGroupIntent(intent)
+        ensurePermission()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenGroupIntent(intent)
+    }
+
+    private fun handleOpenGroupIntent(intent: Intent?) {
+        val artist = intent?.getStringExtra(EXTRA_OPEN_ARTIST)
+        val album = intent?.getStringExtra(EXTRA_OPEN_ALBUM)
+        when {
+            artist != null -> viewModel.openGroup(LibraryTab.ARTISTS, artist, artist)
+            album != null -> viewModel.openGroup(LibraryTab.ALBUMS, album, album)
+        }
+        intent?.removeExtra(EXTRA_OPEN_ARTIST)
+        intent?.removeExtra(EXTRA_OPEN_ALBUM)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Refresca la biblioteca al volver a la app para detectar música nueva o eliminada.
+        if (hasAudioPermission()) {
+            viewModel.scan()
+            maybeRequestAllFilesAccess()
+        }
+    }
+
+    private fun maybeRequestAllFilesAccess() {
+        if (!AllFilesAccess.isRequired() || AllFilesAccess.isGranted()) return
+        val app = application as MusiclyApp
+        if (app.settings.allFilesPromptShown) return
+        app.settings.allFilesPromptShown = true
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.all_files_access_title)
+            .setMessage(R.string.all_files_access_message)
+            .setPositiveButton(R.string.all_files_access_open_settings) { _, _ ->
+                if (!AllFilesAccess.openSettings(this)) {
+                    Toast.makeText(
+                        this,
+                        R.string.all_files_access_settings_error,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+            .setNegativeButton(R.string.all_files_access_later, null)
+            .show()
+    }
+
+    override fun onDestroy() {
+        persistQueue()
+        controller?.removeListener(playerListener)
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controller = null
+        controllerFuture = null
+        super.onDestroy()
+    }
+
+    private fun hasAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, audioPermission) == PackageManager.PERMISSION_GRANTED
+
+    private fun requiredPermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+        Build.VERSION.SDK_INT <= Build.VERSION_CODES.P -> arrayOf(
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        )
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    private fun ensurePermission() {
+        if (hasAudioPermission()) onPermissionGranted() else permissionLauncher.launch(requiredPermissions())
+    }
+
+    private fun ensurePermissionAndScan() {
+        if (hasAudioPermission()) viewModel.scan() else permissionLauncher.launch(requiredPermissions())
+    }
+
+    private fun onPermissionGranted() {
+        binding.permissionMessage.visibility = View.GONE
+        viewModel.scan()
+    }
+
+    private fun showPermissionDenied() {
+        binding.permissionMessage.visibility = View.VISIBLE
+        binding.permissionMessage.text = getString(R.string.permission_audio_denied)
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun connectController() {
+        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+        controllerFuture = MediaController.Builder(this, token).buildAsync()
+        controllerFuture?.addListener({
+            controller = controllerFuture?.get()?.also { it.addListener(playerListener) }
+            updateMiniPlayer()
+            restoreQueueIfNeeded()
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun observeLibrary() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    viewModel.songs.collect { songs ->
+                        currentSongs = songs
+                        adapter.submitList(songs)
+                        cardAdapter.submitList(songs)
+                        renderMode()
+                    }
+                }
+                launch {
+                    viewModel.groups.collect { groups ->
+                        currentGroups = groups
+                        groupAdapter.submitList(groups)
+                        renderMode()
+                    }
+                }
+                launch {
+                    playlistsViewModel.playlists.collect { playlists ->
+                        playlistAdapter.submitList(playlists)
+                        renderMode()
+                    }
+                }
+                launch { viewModel.filter.collect { renderMode() } }
+                launch { viewModel.queryText.collect { renderMode() } }
+                launch {
+                    viewModel.tab.collect { tab ->
+                        binding.libraryTabs.getTabAt(tab.ordinal)?.let { if (!it.isSelected) it.select() }
+                        renderMode()
+                    }
+                }
+                launch { viewModel.selection.collect { renderMode() } }
+                launch {
+                    viewModel.scanning.collect { scanning ->
+                        binding.scanProgress.visibility = if (scanning) View.VISIBLE else View.GONE
+                        binding.scanButton.isEnabled = !scanning
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderMode() {
+        val tab = viewModel.tab.value
+        val selection = viewModel.selection.value
+        val songsMode = tab == LibraryTab.SONGS
+        val playlistsMode = tab == LibraryTab.PLAYLISTS
+        val showingGroups = !songsMode && !playlistsMode && selection == null
+
+        binding.filterChipsScroll.visibility =
+            if (songsMode && selection == null) View.VISIBLE else View.GONE
+        binding.searchLayout.visibility = if (playlistsMode) View.GONE else View.VISIBLE
+        binding.fabNewPlaylist.visibility = if (playlistsMode) View.VISIBLE else View.GONE
+        binding.groupHeader.visibility = if (selection != null) View.VISIBLE else View.GONE
+        binding.groupHeaderTitle.text = selection?.title ?: ""
+        binding.groupHeaderCount.text = if (selection != null) currentSongs.size.toString() else ""
+
+        // Lista o tarjetas (solo en la pestaña Canciones sin grupo abierto).
+        val cards = songsMode && selection == null &&
+            (application as MusiclyApp).settings.libraryViewMode == AppSettings.VIEW_CARDS
+        val targetAdapter: androidx.recyclerview.widget.RecyclerView.Adapter<*> =
+            if (cards) cardAdapter else adapter
+        if (binding.songList.adapter !== targetAdapter) {
+            binding.songList.layoutManager =
+                if (cards) GridLayoutManager(this, 2) else LinearLayoutManager(this)
+            binding.songList.adapter = targetAdapter
+        }
+
+        updateEmptyState(
+            songs = currentSongs,
+            filter = viewModel.filter.value,
+            query = viewModel.queryText.value,
+            showingGroups = showingGroups,
+            selection = selection,
+            showingPlaylists = playlistsMode,
+        )
+    }
+
+    private fun toggleViewMode() {
+        val app = application as MusiclyApp
+        app.settings.libraryViewMode =
+            if (app.settings.libraryViewMode == AppSettings.VIEW_CARDS) {
+                AppSettings.VIEW_LIST
+            } else {
+                AppSettings.VIEW_CARDS
+            }
+        updateViewModeMenuItem()
+        renderMode()
+    }
+
+    private fun updateViewModeMenuItem() {
+        val cards = (application as MusiclyApp).settings.libraryViewMode == AppSettings.VIEW_CARDS
+        binding.toolbar.menu.findItem(R.id.action_view_mode)?.apply {
+            title = getString(if (cards) R.string.view_as_list else R.string.view_as_cards)
+            setIcon(if (cards) R.drawable.ic_view_list else R.drawable.ic_grid)
+        }
+    }
+
+    private fun updateEmptyState(
+        songs: List<SongListItem>,
+        filter: LibraryFilter,
+        query: String,
+        showingGroups: Boolean = false,
+        selection: GroupSelection? = null,
+        showingPlaylists: Boolean = false,
+    ) {
+        val playlistCount = playlistsViewModel.playlists.value.size
+        val itemCount = when {
+            showingPlaylists -> playlistCount
+            showingGroups -> currentGroups.size
+            else -> songs.size
+        }
+        val empty = itemCount == 0
+        binding.emptyState.visibility = if (empty) View.VISIBLE else View.GONE
+        binding.songList.visibility =
+            if (!showingGroups && !showingPlaylists && songs.isNotEmpty()) View.VISIBLE else View.GONE
+        binding.groupList.visibility =
+            if (showingGroups && currentGroups.isNotEmpty()) View.VISIBLE else View.GONE
+        binding.playlistList.visibility =
+            if (showingPlaylists && playlistCount > 0) View.VISIBLE else View.GONE
+        if (!empty) return
+
+        binding.scanButton.visibility = if (showingPlaylists) View.GONE else View.VISIBLE
+        when {
+            showingPlaylists -> {
+                binding.emptyTitle.setText(R.string.empty_playlists_title)
+                binding.emptyBody.setText(R.string.empty_playlists_body)
+            }
+            showingGroups -> {
+                val plural = getString(
+                    when (viewModel.tab.value) {
+                        LibraryTab.ALBUMS -> R.string.group_empty_albums
+                        LibraryTab.ARTISTS -> R.string.group_empty_artists
+                        LibraryTab.GENRES -> R.string.group_empty_genres
+                        else -> R.string.group_empty_folders
+                    },
+                )
+                binding.emptyTitle.text = getString(R.string.group_empty_title, plural)
+                binding.emptyBody.setText(R.string.group_empty_body)
+            }
+            selection != null -> {
+                binding.emptyTitle.setText(R.string.group_no_songs)
+                binding.emptyBody.setText(R.string.group_empty_body)
+            }
+            query.isNotBlank() -> {
+                binding.emptyTitle.setText(R.string.search_empty_title)
+                binding.emptyBody.text = getString(R.string.search_empty_body, query.trim())
+            }
+            else -> {
+                val (title, body) = when (filter) {
+                    LibraryFilter.FAVORITES ->
+                        R.string.favorites_empty_title to R.string.favorites_empty_body
+                    LibraryFilter.RECENT ->
+                        R.string.recent_empty_title to R.string.recent_empty_body
+                    LibraryFilter.MOST_PLAYED ->
+                        R.string.most_played_empty_title to R.string.most_played_empty_body
+                    LibraryFilter.ALL ->
+                        R.string.library_empty_title to R.string.library_empty_body
+                }
+                binding.emptyTitle.setText(title)
+                binding.emptyBody.setText(body)
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_ARTIST = "open_artist"
+        const val EXTRA_OPEN_ALBUM = "open_album"
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(InputMethodManager::class.java) ?: return
+        imm.hideSoftInputFromWindow(binding.searchInput.windowToken, 0)
+        binding.searchInput.clearFocus()
+    }
+
+    private fun play(songs: List<Song>, index: Int) {
+        val player = controller ?: return
+        if (songs.isEmpty()) return
+
+        val song = songs[index]
+        val existing = (0 until player.mediaItemCount)
+            .firstOrNull { player.getMediaItemAt(it).mediaId == song.mediaId.toString() }
+        if (existing != null) {
+            // Ya está en la cola: se reproduce esa entrada sin duplicarla.
+            player.seekTo(existing, 0L)
+            player.play()
+        } else {
+            // La cola no se reemplaza con toda la biblioteca: solo se añade la
+            // canción elegida (tras la actual) y se reproduce.
+            val insertAt = if (player.mediaItemCount == 0) {
+                0
+            } else {
+                (player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount)
+            }
+            player.addMediaItem(insertAt, toMediaItem(song))
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.seekTo(insertAt, 0L)
+            player.play()
+        }
+        persistQueue()
+        updateMiniPlayer()
+    }
+
+    private fun toMediaItem(song: Song): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(song.mediaId.toString())
+            .setUri(song.contentUri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .setArtist(song.artist)
+                    .setAlbumTitle(song.album)
+                    .build(),
+            )
+            .build()
+
+    private fun restoreQueueIfNeeded() {
+        val player = controller ?: return
+        if (player.mediaItemCount > 0) return
+        lifecycleScope.launch {
+            val saved = viewModel.loadSavedQueue() ?: return@launch
+            if (controller?.mediaItemCount ?: 0 > 0) return@launch
+            restoringQueue = true
+            player.setMediaItems(saved.songs.map(::toMediaItem), saved.currentIndex, saved.positionMs)
+            player.shuffleModeEnabled = saved.shuffle
+            player.repeatMode = saved.repeatMode
+            player.prepare()
+            updateMiniPlayer()
+        }
+    }
+
+    private fun persistQueue() {
+        val player = controller ?: return
+        if (restoringQueue || player.mediaItemCount == 0) return
+        val ids = (0 until player.mediaItemCount).mapNotNull { index ->
+            player.getMediaItemAt(index).mediaId.toLongOrNull()
+        }
+        // Los elementos de YouTube (mediaId no numérico) no se persisten: sus URLs
+        // caducan. Se conserva la última cola local guardada.
+        if (ids.size != player.mediaItemCount) return
+        viewModel.saveQueue(
+            songIds = ids,
+            currentIndex = player.currentMediaItemIndex,
+            positionMs = player.currentPosition,
+            shuffle = player.shuffleModeEnabled,
+            repeatMode = player.repeatMode,
+        )
+    }
+
+    private fun updateMiniPlayer() {
+        val player = controller
+        val item = player?.currentMediaItem
+        if (player == null || item == null) {
+            binding.miniPlayer.root.visibility = View.GONE
+            adapter.setCurrentMediaId(null)
+            cardAdapter.setCurrentMediaId(null)
+            miniCoverLoader.clear()
+            return
+        }
+        binding.miniPlayer.root.visibility = View.VISIBLE
+        adapter.setCurrentMediaId(item.mediaId.toLongOrNull())
+        cardAdapter.setCurrentMediaId(item.mediaId.toLongOrNull())
+        binding.miniPlayer.miniTitle.text = item.mediaMetadata.title
+        binding.miniPlayer.miniArtist.text = item.mediaMetadata.artist
+        miniCoverLoader.load(item)
+
+        val playing = player.isPlaying
+        binding.miniPlayer.miniPlayPause.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        binding.miniPlayer.miniPlayPause.contentDescription =
+            getString(if (playing) R.string.pause else R.string.play)
+    }
+
+    /** Cierra el mini-reproductor: detiene la música y vacía la cola activa. */
+    private fun closeMiniPlayer() {
+        val player = controller ?: return
+        player.pause()
+        player.clearMediaItems()
+        binding.miniPlayer.root.visibility = View.GONE
+        adapter.setCurrentMediaId(null)
+        cardAdapter.setCurrentMediaId(null)
+        miniCoverLoader.clear()
+    }
+
+    /** Anterior: reinicia si llevas >3 s; si no, va al anterior de la cola o de la biblioteca. */
+    private fun seekPrevious() {
+        val player = controller ?: return
+        if (player.currentPosition > 3_000) {
+            player.seekTo(0)
+            return
+        }
+        if (player.hasPreviousMediaItem()) {
+            player.seekToPreviousMediaItem()
+            return
+        }
+        playAdjacentFromLibrary(-1)
+    }
+
+    /** Siguiente: avanza en la cola o, si no hay, añade la siguiente canción de la biblioteca. */
+    private fun seekNext() {
+        val player = controller ?: return
+        if (player.hasNextMediaItem()) {
+            player.seekToNextMediaItem()
+            return
+        }
+        playAdjacentFromLibrary(1)
+    }
+
+    private fun playAdjacentFromLibrary(offset: Int) {
+        val player = controller ?: return
+        val currentId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val list = currentSongs.map { it.song }
+        val index = list.indexOfFirst { it.mediaId == currentId }
+        if (index < 0) return
+        val target = (index + offset).coerceIn(0, list.lastIndex)
+        if (target == index) return
+        val song = list[target]
+        val currentIndex = player.currentMediaItemIndex
+        // Solo sirve una entrada ya existente si está en la dirección pedida.
+        val existing = (0 until player.mediaItemCount).firstOrNull { i ->
+            player.getMediaItemAt(i).mediaId == song.mediaId.toString() &&
+                if (offset < 0) i < currentIndex else i > currentIndex
+        }
+        if (existing != null) {
+            player.seekTo(existing, 0L)
+            player.play()
+            return
+        }
+        // Anterior se inserta ANTES de la actual para poder seguir retrocediendo.
+        val insertAt = (if (offset < 0) currentIndex else currentIndex + 1)
+            .coerceIn(0, player.mediaItemCount)
+        player.addMediaItem(insertAt, toMediaItem(song))
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        player.seekTo(insertAt, 0L)
+        player.play()
+        persistQueue()
+        updateMiniPlayer()
+    }
+
+    private fun showSongMenu(anchor: View, song: Song) {
+        val popup = androidx.appcompat.widget.PopupMenu(this, anchor)
+        popup.menuInflater.inflate(R.menu.menu_song_options, popup.menu)
+        val favorite = viewModel.favoriteIds.value.contains(song.mediaId)
+        popup.menu.findItem(R.id.action_favorite)?.title =
+            getString(if (favorite) R.string.remove_favorite else R.string.add_favorite)
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_play -> {
+                    playFromMenu(song)
+                    true
+                }
+                R.id.action_play_next -> {
+                    playNext(song)
+                    true
+                }
+                R.id.action_add_to_queue -> {
+                    addToQueue(song)
+                    true
+                }
+                R.id.action_add_to_playlist -> {
+                    showAddToPlaylistDialog(song)
+                    true
+                }
+                R.id.action_favorite -> {
+                    val nowFavorite = !viewModel.favoriteIds.value.contains(song.mediaId)
+                    viewModel.toggleFavorite(song)
+                    Snackbar.make(
+                        binding.root,
+                        if (nowFavorite) R.string.favorite_added else R.string.favorite_removed,
+                        Snackbar.LENGTH_SHORT,
+                    ).show()
+                    true
+                }
+                R.id.action_search_metadata -> {
+                    startActivity(
+                        Intent(this, SearchMetadataActivity::class.java)
+                            .putExtra(SearchMetadataActivity.EXTRA_SONG_ID, song.mediaId),
+                    )
+                    true
+                }
+                R.id.action_edit_tags -> {
+                    startActivity(
+                        Intent(this, EditTagsActivity::class.java)
+                            .putExtra(EditTagsActivity.EXTRA_SONG_ID, song.mediaId),
+                    )
+                    true
+                }
+                R.id.action_file_info -> {
+                    showFileInfoDialog(song)
+                    true
+                }
+                R.id.action_delete -> {
+                    confirmDeleteSong(song)
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
+    }
+
+    private fun showPlaylistMenu(summary: PlaylistSummary, anchor: View) {
+        androidx.appcompat.widget.PopupMenu(this, anchor).apply {
+            menuInflater.inflate(R.menu.menu_playlist_item, menu)
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    R.id.action_rename -> {
+                        showPlaylistEditDialog(summary)
+                        true
+                    }
+                    R.id.action_delete -> {
+                        confirmDeletePlaylist(summary)
+                        true
+                    }
+                    else -> false
+                }
+            }
+            show()
+        }
+    }
+
+    private fun showPlaylistEditDialog(existing: PlaylistSummary?) {
+        val dialogBinding = DialogEditTextBinding.inflate(layoutInflater)
+        dialogBinding.editText.setText(existing?.playlist?.name.orEmpty())
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (existing == null) R.string.new_playlist else R.string.rename_playlist)
+            .setView(dialogBinding.root)
+            .setPositiveButton(R.string.save) { _, _ ->
+                val name = dialogBinding.editText.text?.toString().orEmpty()
+                if (existing == null) {
+                    playlistsViewModel.create(name)
+                } else {
+                    playlistsViewModel.rename(existing.playlist.id, name)
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun confirmDeletePlaylist(summary: PlaylistSummary) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.delete_playlist)
+            .setMessage(getString(R.string.delete_playlist_message, summary.playlist.name))
+            .setPositiveButton(R.string.delete) { _, _ ->
+                playlistsViewModel.delete(summary.playlist.id)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun playFromMenu(song: Song) {
+        val list = currentSongs.map { it.song }
+        val index = list.indexOfFirst { it.mediaId == song.mediaId }
+        if (index >= 0) {
+            play(list, index)
+        } else {
+            play(listOf(song), 0)
+        }
+    }
+
+    private fun playNext(song: Song) {
+        val player = controller ?: return
+        val item = toMediaItem(song)
+        if (player.mediaItemCount == 0) {
+            player.setMediaItem(item)
+            player.prepare()
+            player.play()
+        } else {
+            val index = (player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount)
+            player.addMediaItem(index, item)
+            Snackbar.make(binding.root, R.string.song_playing_next, Snackbar.LENGTH_SHORT).show()
+        }
+        persistQueue()
+        updateMiniPlayer()
+    }
+
+    private fun addToQueue(song: Song) {
+        val player = controller ?: return
+        player.addMediaItem(toMediaItem(song))
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        persistQueue()
+        updateMiniPlayer()
+        Snackbar.make(binding.root, R.string.song_added_to_queue, Snackbar.LENGTH_SHORT).show()
+    }
+
+    private fun showAddToPlaylistDialog(song: Song) {
+        lifecycleScope.launch {
+            val playlists = withContext(Dispatchers.IO) {
+                (application as MusiclyApp).playlistRepository.summariesOnce()
+            }
+            val labels = playlists.map { "${it.playlist.name} (${it.songCount})" }
+                .toMutableList()
+            labels += getString(R.string.new_playlist_action)
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(R.string.add_to_playlist)
+                .setItems(labels.toTypedArray()) { _, which ->
+                    if (which == playlists.size) {
+                        showNewPlaylistDialog(song)
+                    } else {
+                        addSongToPlaylist(playlists[which], song)
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    }
+
+    private fun showNewPlaylistDialog(song: Song) {
+        val dialogBinding = DialogEditTextBinding.inflate(layoutInflater)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.new_playlist)
+            .setView(dialogBinding.root)
+            .setPositiveButton(R.string.create) { _, _ ->
+                val name = dialogBinding.editText.text?.toString()?.trim().orEmpty()
+                if (name.isEmpty()) return@setPositiveButton
+                lifecycleScope.launch {
+                    val added = withContext(Dispatchers.IO) {
+                        val repo = (application as MusiclyApp).playlistRepository
+                        val id = repo.create(name)
+                        repo.addSong(id, song.mediaId)
+                    }
+                    Snackbar.make(
+                        binding.root,
+                        getString(R.string.song_added_to_playlist, name),
+                        Snackbar.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun addSongToPlaylist(summary: PlaylistSummary, song: Song) {
+        lifecycleScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                (application as MusiclyApp).playlistRepository.addSong(
+                    summary.playlist.id,
+                    song.mediaId,
+                )
+            }
+            val message = getString(
+                if (added) R.string.song_added_to_playlist else R.string.song_already_in_playlist,
+                summary.playlist.name,
+            )
+            Snackbar.make(binding.root, message, Snackbar.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showFileInfoDialog(song: Song) {
+        val path = song.filePath
+        val file = path?.let { java.io.File(it) }
+        val format = path?.substringAfterLast('.', "")?.takeIf { it.isNotBlank() }?.uppercase()
+        val size = file?.takeIf { it.exists() }?.let {
+            Formatter.formatShortFileSize(this, it.length())
+        }
+        val formatAndSize = listOfNotNull(format, size).joinToString(" · ").ifBlank { "—" }
+        val location = when {
+            path == null -> "—"
+            path.startsWith("/storage/emulated") || path.startsWith("/sdcard/") ->
+                getString(R.string.storage_internal)
+            path.startsWith("/storage/") -> getString(R.string.storage_sdcard)
+            else -> path.substringBefore('/', path)
+        }
+        val lines = listOf(
+            getString(R.string.info_value, getString(R.string.info_title), song.title),
+            getString(R.string.info_value, getString(R.string.info_artist), song.artist),
+            getString(R.string.info_value, getString(R.string.info_album), song.album),
+            getString(R.string.info_value, getString(R.string.info_duration), com.alvaro.musicly.util.formatDuration(song.durationMs)),
+            getString(R.string.info_value, getString(R.string.info_format), formatAndSize),
+            getString(R.string.info_value, getString(R.string.info_location), location),
+            getString(R.string.info_value, getString(R.string.info_path), path ?: song.contentUri),
+        )
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.file_info)
+            .setMessage(lines.joinToString("\n"))
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun confirmDeleteSong(song: Song) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.delete_song_title)
+            .setMessage(getString(R.string.delete_song_message, song.title))
+            .setPositiveButton(R.string.delete) { _, _ -> deleteSong(song) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun deleteSong(song: Song) {
+        val path = song.filePath
+        if (storageAccess.needsAccess(path)) {
+            pendingSdDeleteSong = song
+            Toast.makeText(this, R.string.sd_access_needed, Toast.LENGTH_LONG).show()
+            sdTreeDeleteLauncher.launch(storageAccess.initialTreeUri(path))
+            return
+        }
+        if (StorageAccess.isRemovablePath(path)) {
+            deleteSongViaSaf(song)
+            return
+        }
+        val uri = Uri.parse(song.contentUri)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            pendingDeleteSong = song
+            val request = MediaStore.createDeleteRequest(contentResolver, listOf(uri))
+            deleteRequestLauncher.launch(
+                IntentSenderRequest.Builder(request.intentSender).build(),
+            )
+            return
+        }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { deleteSongNow(song, uri) }
+            }
+            result.onSuccess { outcome ->
+                when (outcome) {
+                    DeleteOutcome.DELETED -> finishSongDeletion(song)
+                    DeleteOutcome.CANCELLED -> Toast.makeText(
+                        this@MainActivity, R.string.song_delete_cancelled, Toast.LENGTH_SHORT,
+                    ).show()
+                    is DeleteOutcome.NeedsConsent -> {
+                        pendingDeleteSong = song
+                        deleteRequestLauncher.launch(
+                            IntentSenderRequest.Builder(outcome.intentSender).build(),
+                        )
+                    }
+                    DeleteOutcome.FAILED -> Toast.makeText(
+                        this@MainActivity, R.string.song_delete_error, Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }.onFailure {
+                Toast.makeText(
+                    this@MainActivity, R.string.song_delete_error, Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    private fun deleteSongViaSaf(song: Song) {
+        lifecycleScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                val path = song.filePath ?: return@withContext false
+                val docUri = storageAccess.documentUriFor(path) ?: return@withContext false
+                if (!storageAccess.deleteDocument(docUri)) return@withContext false
+                runCatching { contentResolver.delete(Uri.parse(song.contentUri), null, null) }
+                true
+            }
+            if (deleted) {
+                finishSongDeletion(song)
+            } else {
+                Toast.makeText(
+                    this@MainActivity, R.string.song_delete_error, Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    private sealed interface DeleteOutcome {
+        data object DELETED : DeleteOutcome
+        data object CANCELLED : DeleteOutcome
+        data object FAILED : DeleteOutcome
+        data class NeedsConsent(val intentSender: IntentSender) : DeleteOutcome
+    }
+
+    private fun deleteSongNow(song: Song, uri: Uri): DeleteOutcome {
+        val file = song.filePath?.let { java.io.File(it) }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            // Con permiso de escritura se borra primero la fila de MediaStore y
+            // después el archivo físico. En la microSD, borrar solo vía
+            // MediaStore puede quitar la fila sin borrar el archivo, y borrar
+            // solo el archivo deja la fila huérfana.
+            var rowDeleted = 0
+            runCatching { rowDeleted = contentResolver.delete(uri, null, null) }
+            if (file != null && file.exists()) {
+                if (!file.delete()) {
+                    if (rowDeleted > 0) {
+                        android.media.MediaScannerConnection.scanFile(
+                            this, arrayOf(file.absolutePath), null, null,
+                        )
+                    }
+                    return DeleteOutcome.FAILED
+                }
+            }
+            if (rowDeleted <= 0 && file != null) {
+                android.media.MediaScannerConnection.scanFile(
+                    this, arrayOf(file.absolutePath), null, null,
+                )
+            }
+            return DeleteOutcome.DELETED
+        }
+        var deleted = 0
+        var consent: IntentSender? = null
+        try {
+            deleted = contentResolver.delete(uri, null, null)
+        } catch (e: RecoverableSecurityException) {
+            consent = e.userAction.actionIntent.intentSender
+        } catch (_: SecurityException) {
+            // Se intenta con la ruta directa si el proveedor no permite borrar.
+        }
+        if (deleted <= 0 && consent == null && file != null && file.exists() && file.delete()) {
+            deleted = 1
+        }
+        if (deleted > 0 && file != null && file.exists() && !file.delete()) {
+            return DeleteOutcome.FAILED
+        }
+        return when {
+            deleted > 0 -> DeleteOutcome.DELETED
+            consent != null -> DeleteOutcome.NeedsConsent(consent)
+            else -> DeleteOutcome.FAILED
+        }
+    }
+
+    private fun finishSongDeletion(song: Song) {
+        val player = controller
+        if (player != null) {
+            for (index in player.mediaItemCount - 1 downTo 0) {
+                if (player.getMediaItemAt(index).mediaId == song.mediaId.toString()) {
+                    player.removeMediaItem(index)
+                }
+            }
+            persistQueue()
+            updateMiniPlayer()
+        }
+        viewModel.scan()
+        Snackbar.make(binding.root, R.string.song_deleted, Snackbar.LENGTH_SHORT).show()
+    }
+
+}

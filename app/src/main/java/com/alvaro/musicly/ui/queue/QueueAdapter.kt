@@ -1,0 +1,63 @@
+package com.alvaro.musicly.ui.queue
+
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.ViewGroup
+import androidx.recyclerview.widget.RecyclerView
+import com.alvaro.musicly.databinding.ItemQueueBinding
+
+data class QueueEntry(
+    val index: Int,
+    val mediaId: Long,
+    val title: String,
+    val artist: String,
+)
+
+class QueueAdapter(
+    private val onRemove: (Int) -> Unit,
+    private val onStartDrag: (RecyclerView.ViewHolder) -> Unit,
+) : RecyclerView.Adapter<QueueAdapter.QueueViewHolder>() {
+
+    private var items: List<QueueEntry> = emptyList()
+
+    fun submit(newItems: List<QueueEntry>) {
+        items = newItems
+        notifyDataSetChanged()
+    }
+
+    fun move(from: Int, to: Int) {
+        val mutable = items.toMutableList()
+        if (from !in mutable.indices || to !in mutable.indices) return
+        mutable.add(to, mutable.removeAt(from))
+        items = mutable
+        notifyItemMoved(from, to)
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): QueueViewHolder {
+        val binding = ItemQueueBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        return QueueViewHolder(binding)
+    }
+
+    override fun onBindViewHolder(holder: QueueViewHolder, position: Int) {
+        holder.bind(items[position])
+    }
+
+    override fun getItemCount(): Int = items.size
+
+    inner class QueueViewHolder(
+        private val binding: ItemQueueBinding,
+    ) : RecyclerView.ViewHolder(binding.root) {
+
+        fun bind(entry: QueueEntry) {
+            binding.queueTitle.text = entry.title
+            binding.queueArtist.text = entry.artist
+            binding.queueRemove.contentDescription =
+                binding.root.context.getString(com.alvaro.musicly.R.string.remove_from_queue)
+            binding.queueRemove.setOnClickListener { onRemove(entry.index) }
+            binding.queueDrag.setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) onStartDrag(this)
+                false
+            }
+        }
+    }
+}

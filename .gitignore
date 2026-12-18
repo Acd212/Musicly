@@ -1,0 +1,32 @@
+# --- Salidas y cachés del proyecto (regenerables) ---
+Cache/
+.gradle/
+.kotlin/
+build/
+app/build/
+app/.cxx/
+*.log
+
+# --- Herramientas y entregables locales ---
+Herramientas/
+APK/
+
+# --- Secretos: NUNCA subir ---
+keystore/
+local.properties
+*.jks
+*.keystore
+*.pem
+*.key
+keystore.properties
+
+# --- Documentación interna con rutas personales ---
+Estructura
+documentacion
+limpiar
+docs/
+
+# --- IDE / sistema ---
+.idea/
+*.iml
+.DS_Store

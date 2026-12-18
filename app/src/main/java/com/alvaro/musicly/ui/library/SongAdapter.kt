@@ -1,0 +1,128 @@
+package com.alvaro.musicly.ui.library
+
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.alvaro.musicly.R
+import com.alvaro.musicly.data.local.Song
+import com.alvaro.musicly.data.metadata.AlbumArtLoader
+import com.alvaro.musicly.databinding.ItemSongBinding
+import com.alvaro.musicly.util.formatDuration
+import com.google.android.material.color.MaterialColors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+class SongAdapter(
+    private val scope: CoroutineScope,
+    private val albumArtLoader: AlbumArtLoader,
+    private val onClick: (Song) -> Unit,
+    private val onFavoriteClick: (Song) -> Unit,
+    private val onMoreClick: (Song, View) -> Unit,
+) : ListAdapter<SongListItem, SongAdapter.SongViewHolder>(Diff) {
+
+    private var currentMediaId: Long? = null
+
+    /** Marca visualmente la canción actual del reproductor (marco + fondo seleccionado). */
+    fun setCurrentMediaId(mediaId: Long?) {
+        if (currentMediaId == mediaId) return
+        val previous = currentMediaId
+        currentMediaId = mediaId
+        previous?.let(::positionOf)?.let(::notifyItemChanged)
+        mediaId?.let(::positionOf)?.let(::notifyItemChanged)
+    }
+
+    private fun positionOf(mediaId: Long): Int? =
+        currentList.indexOfFirst { it.song.mediaId == mediaId }.takeIf { it >= 0 }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SongViewHolder {
+        val binding = ItemSongBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        return SongViewHolder(binding)
+    }
+
+    override fun onBindViewHolder(holder: SongViewHolder, position: Int) {
+        holder.bind(getItem(position))
+    }
+
+    override fun onViewRecycled(holder: SongViewHolder) {
+        holder.recycle()
+        super.onViewRecycled(holder)
+    }
+
+    inner class SongViewHolder(
+        private val binding: ItemSongBinding,
+    ) : RecyclerView.ViewHolder(binding.root) {
+
+        private var coverJob: Job? = null
+        private var boundMediaId: Long = -1
+
+        fun bind(item: SongListItem) {
+            val song = item.song
+            boundMediaId = song.mediaId
+            val isCurrent = song.mediaId == currentMediaId
+            // isSelected activa el marco del selector y expone el estado "seleccionado" a TalkBack.
+            binding.root.isSelected = isCurrent
+            val titleColor = MaterialColors.getColor(
+                binding.root,
+                if (isCurrent) com.google.android.material.R.attr.colorOnSecondaryContainer
+                else com.google.android.material.R.attr.colorOnSurface,
+            )
+            val secondaryColor = MaterialColors.getColor(
+                binding.root,
+                if (isCurrent) com.google.android.material.R.attr.colorOnSecondaryContainer
+                else com.google.android.material.R.attr.colorOnSurfaceVariant,
+            )
+            binding.songTitle.text = song.title
+            binding.songTitle.setTextColor(titleColor)
+            binding.songSubtitle.text = "${song.artist} · ${song.album}"
+            binding.songSubtitle.setTextColor(secondaryColor)
+            binding.songDuration.text = formatDuration(song.durationMs)
+            binding.songDuration.setTextColor(secondaryColor)
+            binding.songMore.imageTintList = android.content.res.ColorStateList.valueOf(secondaryColor)
+            binding.songFavorite.setImageResource(
+                if (item.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
+            )
+            binding.songFavorite.contentDescription = binding.root.context.getString(
+                if (item.isFavorite) R.string.remove_favorite else R.string.add_favorite,
+            )
+            binding.root.setOnClickListener { onClick(song) }
+            binding.songFavorite.setOnClickListener { onFavoriteClick(song) }
+            binding.songMore.setOnClickListener { anchor -> onMoreClick(song, anchor) }
+
+            binding.songCover.setImageDrawable(null)
+            binding.songCover.visibility = View.GONE
+            binding.songCoverFallback.visibility = View.VISIBLE
+            coverJob?.cancel()
+            coverJob = scope.launch {
+                val bitmap = albumArtLoader.load(song.mediaId, song.contentUri)
+                if (boundMediaId == song.mediaId) {
+                    if (bitmap != null) {
+                        binding.songCover.setImageBitmap(bitmap)
+                        binding.songCover.visibility = View.VISIBLE
+                        binding.songCoverFallback.visibility = View.GONE
+                    } else {
+                        binding.songCover.visibility = View.GONE
+                        binding.songCoverFallback.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+
+        fun recycle() {
+            coverJob?.cancel()
+            coverJob = null
+            boundMediaId = -1
+        }
+    }
+
+    private object Diff : DiffUtil.ItemCallback<SongListItem>() {
+        override fun areItemsTheSame(oldItem: SongListItem, newItem: SongListItem) =
+            oldItem.song.mediaId == newItem.song.mediaId
+
+        override fun areContentsTheSame(oldItem: SongListItem, newItem: SongListItem) =
+            oldItem == newItem
+    }
+}

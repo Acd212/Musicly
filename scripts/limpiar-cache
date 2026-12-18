@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Vacía Cache/ conservando la carpeta. Todo lo que hay dentro es regenerable.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$ROOT/Cache"
+find "$ROOT/Cache" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+echo "Cache/ vaciada: $ROOT/Cache"

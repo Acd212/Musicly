@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tema claro. Valores oscuros en values-night/colors.xml.
+         Tokens documentados en docs/diseno/diseno.md. -->
+    <color name="color_primary">#6D28D9</color>
+    <color name="color_on_primary">#FFFFFF</color>
+    <color name="color_primary_container">#EDE9FE</color>
+    <color name="color_on_primary_container">#2E1065</color>
+
+    <color name="color_secondary">#4338CA</color>
+    <color name="color_on_secondary">#FFFFFF</color>
+    <color name="color_secondary_container">#E0E7FF</color>
+    <color name="color_on_secondary_container">#1E1B4B</color>
+
+    <color name="color_tertiary">#15803D</color>
+    <color name="color_on_tertiary">#FFFFFF</color>
+    <color name="color_tertiary_container">#DCFCE7</color>
+    <color name="color_on_tertiary_container">#052E16</color>
+
+    <color name="color_background">#FAF9FF</color>
+    <color name="color_on_background">#14121F</color>
+    <color name="color_surface">#FFFFFF</color>
+    <color name="color_on_surface">#14121F</color>
+    <color name="color_surface_variant">#F1EEFA</color>
+    <color name="color_on_surface_variant">#55516B</color>
+
+    <color name="color_outline">#7A7590</color>
+    <color name="color_error">#B91C1C</color>
+    <color name="color_on_error">#FFFFFF</color>
+
+    <color name="ic_launcher_background">#1E1B4B</color>
+    <color name="color_splash_background">#0F0F23</color>
+</resources>
