@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tema oscuro (identidad principal: OLED / nocturno). -->
+    <color name="color_primary">#A78BFA</color>
+    <color name="color_on_primary">#221C4D</color>
+    <color name="color_primary_container">#4C1D95</color>
+    <color name="color_on_primary_container">#EDE9FE</color>
+
+    <color name="color_secondary">#C4B5FD</color>
+    <color name="color_on_secondary">#2E1065</color>
+    <color name="color_secondary_container">#4338CA</color>
+    <color name="color_on_secondary_container">#EDE9FE</color>
+
+    <color name="color_tertiary">#4ADE80</color>
+    <color name="color_on_tertiary">#052E16</color>
+    <color name="color_tertiary_container">#14532D</color>
+    <color name="color_on_tertiary_container">#DCFCE7</color>
+
+    <color name="color_background">#0B0B14</color>
+    <color name="color_on_background">#F5F3FF</color>
+    <color name="color_surface">#0B0B14</color>
+    <color name="color_on_surface">#F5F3FF</color>
+    <color name="color_surface_variant">#161624</color>
+    <color name="color_on_surface_variant">#A8A5BD</color>
+
+    <color name="color_outline">#676788</color>
+    <color name="color_error">#F87171</color>
+    <color name="color_on_error">#450A0A</color>
+
+    <color name="ic_launcher_background">#1E1B4B</color>
+    <color name="color_splash_background">#0F0F23</color>
+</resources>

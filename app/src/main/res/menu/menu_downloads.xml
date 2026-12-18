@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_pause_downloads"
+        android:title="@string/pause_all_downloads"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_resume_downloads"
+        android:title="@string/resume_all_downloads"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_clear_downloads"
+        android:title="@string/clear_finished_downloads"
+        app:showAsAction="never" />
+</menu>

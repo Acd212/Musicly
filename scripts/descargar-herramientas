@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Descarga las herramientas que no están en el repositorio (LAME 3.100).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LAME_DIR="$ROOT/Herramientas/lame"
+
+if [[ -d "$LAME_DIR/lame-3.100" ]]; then
+    echo "LAME 3.100 ya está en $LAME_DIR/lame-3.100"
+    exit 0
+fi
+
+mkdir -p "$LAME_DIR"
+URL="https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz"
+echo "Descargando LAME 3.100…"
+curl -fL --retry 2 -o "$LAME_DIR/lame-3.100.tar.gz" "$URL"
+tar -xzf "$LAME_DIR/lame-3.100.tar.gz" -C "$LAME_DIR"
+rm -f "$LAME_DIR/lame-3.100.tar.gz"
+echo "LAME 3.100 listo en $LAME_DIR/lame-3.100"

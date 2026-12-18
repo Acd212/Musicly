@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_favorite"
+        android:icon="@drawable/ic_favorite_border"
+        android:title="@string/add_favorite"
+        app:showAsAction="always" />
+    <item
+        android:id="@+id/action_queue"
+        android:icon="@drawable/ic_queue_music"
+        android:title="@string/queue_title"
+        app:showAsAction="always" />
+    <item
+        android:id="@+id/action_effects"
+        android:icon="@drawable/ic_tune"
+        android:title="@string/sound_effects"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_timer"
+        android:icon="@drawable/ic_timer"
+        android:title="@string/sleep_timer"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_add_to_queue"
+        android:title="@string/add_to_queue"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_download"
+        android:title="@string/download"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_lyrics"
+        android:title="@string/lyrics_title"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_speed"
+        android:title="@string/speed_title"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_edit_tags"
+        android:title="@string/edit_tags"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_search_metadata"
+        android:title="@string/search_metadata"
+        app:showAsAction="never" />
+</menu>

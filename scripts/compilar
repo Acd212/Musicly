@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Compila Musicly. Uso: scripts/compilar [tarea] [args...]
+# Por defecto: assembleDebug
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=env.sh
+source "$ROOT/scripts/env.sh"
+
+TASK="${1:-assembleDebug}"
+[[ $# -gt 0 ]] && shift
+
+"$GRADLE_BIN" -p "$ROOT" "$TASK" "$@"
+
+# Copia el APK más reciente a APK/ (nunca dejar el único APK dentro de Cache/).
+APK_DIR="$ROOT/Cache/build/app/outputs/apk"
+if [[ -d "$APK_DIR" ]]; then
+    APK="$(find "$APK_DIR" -name '*.apk' -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)"
+    if [[ -n "$APK" ]]; then
+        mkdir -p "$ROOT/APK"
+        cp "$APK" "$ROOT/APK/$(basename "$APK")"
+        echo "APK copiado a APK/$(basename "$APK")"
+    fi
+fi
