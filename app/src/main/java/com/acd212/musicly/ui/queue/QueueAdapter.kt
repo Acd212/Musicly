@@ -19,6 +19,7 @@ data class QueueEntry(
 )
 
 class QueueAdapter(
+    private val onPlay: (QueueEntry) -> Unit,
     private val onRemove: (Int) -> Unit,
     private val onStartDrag: (RecyclerView.ViewHolder) -> Unit,
     private val onDownload: (QueueEntry) -> Unit,
@@ -67,6 +68,10 @@ class QueueAdapter(
         fun bind(entry: QueueEntry) {
             val context = binding.root.context
             val isCurrent = entry.index == currentIndex
+            // Los manuales ya reproducidos se ven atenuados, pero siguen en la cola.
+            val played = currentIndex != null && entry.index < currentIndex!!
+            binding.root.alpha = if (played) 0.5f else 1f
+            binding.root.setOnClickListener { onPlay(entry) }
             binding.queueCurrent.visibility =
                 if (isCurrent) android.view.View.VISIBLE else android.view.View.GONE
             if (isCurrent) {
