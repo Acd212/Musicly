@@ -31,6 +31,7 @@ import androidx.media3.session.SessionToken
 import com.alvaro.musicly.data.local.AllFilesAccess
 import com.alvaro.musicly.data.local.AppSettings
 import com.alvaro.musicly.data.local.PlaylistSummary
+import com.alvaro.musicly.data.local.QueueItem
 import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.local.StorageAccess
 import com.alvaro.musicly.data.metadata.AlbumArtLoader
@@ -50,6 +51,8 @@ import com.alvaro.musicly.ui.library.SongCardAdapter
 import com.alvaro.musicly.ui.library.SongListItem
 import com.alvaro.musicly.ui.playlists.PlaylistAdapter
 import com.alvaro.musicly.ui.playlists.PlaylistsViewModel
+import com.alvaro.musicly.ui.queue.QueueEditor
+import com.alvaro.musicly.ui.queue.QueueMarkers
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.common.util.concurrent.ListenableFuture
@@ -142,6 +145,10 @@ class MainActivity : BaseActivity() {
             updateMiniPlayer()
         }
 
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            persistQueue()
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY && restoringQueue) restoringQueue = false
             updateMiniPlayer()
@@ -210,6 +217,7 @@ class MainActivity : BaseActivity() {
         binding.playlistList.adapter = playlistAdapter
         binding.fabNewPlaylist.setOnClickListener { showPlaylistEditDialog(null) }
         binding.groupBack.setOnClickListener { viewModel.clearGroup() }
+        binding.groupMore.setOnClickListener { showGroupMenu(it) }
         binding.libraryTabs.addOnTabSelectedListener(
             object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
                 override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) {
@@ -586,40 +594,35 @@ class MainActivity : BaseActivity() {
         val player = controller ?: return
         if (songs.isEmpty()) return
 
-        val song = songs[index]
-        val existing = (0 until player.mediaItemCount)
-            .firstOrNull { player.getMediaItemAt(it).mediaId == song.mediaId.toString() }
-        if (existing != null) {
-            // Ya está en la cola: se reproduce esa entrada sin duplicarla.
-            player.seekTo(existing, 0L)
-            player.play()
-        } else {
-            // La cola no se reemplaza con toda la biblioteca: solo se añade la
-            // canción elegida (tras la actual) y se reproduce.
-            val insertAt = if (player.mediaItemCount == 0) {
-                0
-            } else {
-                (player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount)
-            }
-            player.addMediaItem(insertAt, toMediaItem(song))
-            if (player.playbackState == Player.STATE_IDLE) player.prepare()
-            player.seekTo(insertAt, 0L)
-            player.play()
+        // La lista visible se carga entera como contexto: siguiente/anterior
+        // funcionan igual en la app, la notificación y el Bluetooth.
+        val pendingManual = QueueEditor.pendingManual(player)
+        val items = songs.map { toMediaItem(it) }
+        val start = index.coerceIn(0, items.lastIndex)
+        player.setMediaItems(items, start, 0L)
+        // Lo añadido a mano se conserva detrás de la nueva canción actual.
+        if (pendingManual.isNotEmpty()) {
+            player.addMediaItems((start + 1).coerceAtMost(player.mediaItemCount), pendingManual)
         }
+        player.prepare()
+        player.play()
         persistQueue()
         updateMiniPlayer()
     }
 
-    private fun toMediaItem(song: Song): MediaItem =
+    private fun toMediaItem(song: Song, manual: Boolean = false): MediaItem =
         MediaItem.Builder()
             .setMediaId(song.mediaId.toString())
             .setUri(song.contentUri)
             .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(song.title)
-                    .setArtist(song.artist)
-                    .setAlbumTitle(song.album)
-                    .build(),
+                QueueMarkers.metadata(
+                    MediaMetadata.Builder()
+                        .setTitle(song.title)
+                        .setArtist(song.artist)
+                        .setAlbumTitle(song.album)
+                        .build(),
+                    manual,
+                ),
             )
             .build()
 
@@ -630,7 +633,11 @@ class MainActivity : BaseActivity() {
             val saved = viewModel.loadSavedQueue() ?: return@launch
             if (controller?.mediaItemCount ?: 0 > 0) return@launch
             restoringQueue = true
-            player.setMediaItems(saved.songs.map(::toMediaItem), saved.currentIndex, saved.positionMs)
+            player.setMediaItems(
+                saved.entries.map { toMediaItem(it.song, it.manual) },
+                saved.currentIndex,
+                saved.positionMs,
+            )
             player.shuffleModeEnabled = saved.shuffle
             player.repeatMode = saved.repeatMode
             player.prepare()
@@ -641,14 +648,20 @@ class MainActivity : BaseActivity() {
     private fun persistQueue() {
         val player = controller ?: return
         if (restoringQueue || player.mediaItemCount == 0) return
-        val ids = (0 until player.mediaItemCount).mapNotNull { index ->
-            player.getMediaItemAt(index).mediaId.toLongOrNull()
+        val items = (0 until player.mediaItemCount).mapNotNull { index ->
+            val item = player.getMediaItemAt(index)
+            val songId = item.mediaId.toLongOrNull() ?: return@mapNotNull null
+            QueueItem(
+                position = index,
+                songId = songId,
+                manual = QueueMarkers.isManual(item),
+            )
         }
         // Los elementos de YouTube (mediaId no numérico) no se persisten: sus URLs
         // caducan. Se conserva la última cola local guardada.
-        if (ids.size != player.mediaItemCount) return
+        if (items.size != player.mediaItemCount) return
         viewModel.saveQueue(
-            songIds = ids,
+            items = items,
             currentIndex = player.currentMediaItemIndex,
             positionMs = player.currentPosition,
             shuffle = player.shuffleModeEnabled,
@@ -690,59 +703,20 @@ class MainActivity : BaseActivity() {
         miniCoverLoader.clear()
     }
 
-    /** Anterior: reinicia si llevas >3 s; si no, va al anterior de la cola o de la biblioteca. */
+    /** Anterior: reinicia si llevas >3 s o no hay anterior en la cola. */
     private fun seekPrevious() {
         val player = controller ?: return
-        if (player.currentPosition > 3_000) {
+        if (player.currentPosition > 3_000 || !player.hasPreviousMediaItem()) {
             player.seekTo(0)
-            return
-        }
-        if (player.hasPreviousMediaItem()) {
+        } else {
             player.seekToPreviousMediaItem()
-            return
         }
-        playAdjacentFromLibrary(-1)
     }
 
-    /** Siguiente: avanza en la cola o, si no hay, añade la siguiente canción de la biblioteca. */
+    /** Siguiente dentro de la cola (contexto o manuales). */
     private fun seekNext() {
         val player = controller ?: return
-        if (player.hasNextMediaItem()) {
-            player.seekToNextMediaItem()
-            return
-        }
-        playAdjacentFromLibrary(1)
-    }
-
-    private fun playAdjacentFromLibrary(offset: Int) {
-        val player = controller ?: return
-        val currentId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: return
-        val list = currentSongs.map { it.song }
-        val index = list.indexOfFirst { it.mediaId == currentId }
-        if (index < 0) return
-        val target = (index + offset).coerceIn(0, list.lastIndex)
-        if (target == index) return
-        val song = list[target]
-        val currentIndex = player.currentMediaItemIndex
-        // Solo sirve una entrada ya existente si está en la dirección pedida.
-        val existing = (0 until player.mediaItemCount).firstOrNull { i ->
-            player.getMediaItemAt(i).mediaId == song.mediaId.toString() &&
-                if (offset < 0) i < currentIndex else i > currentIndex
-        }
-        if (existing != null) {
-            player.seekTo(existing, 0L)
-            player.play()
-            return
-        }
-        // Anterior se inserta ANTES de la actual para poder seguir retrocediendo.
-        val insertAt = (if (offset < 0) currentIndex else currentIndex + 1)
-            .coerceIn(0, player.mediaItemCount)
-        player.addMediaItem(insertAt, toMediaItem(song))
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-        player.seekTo(insertAt, 0L)
-        player.play()
-        persistQueue()
-        updateMiniPlayer()
+        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
     }
 
     private fun showSongMenu(anchor: View, song: Song) {
@@ -766,7 +740,7 @@ class MainActivity : BaseActivity() {
                     true
                 }
                 R.id.action_add_to_playlist -> {
-                    showAddToPlaylistDialog(song)
+                    showAddToPlaylistDialog(listOf(song))
                     true
                 }
                 R.id.action_favorite -> {
@@ -805,6 +779,32 @@ class MainActivity : BaseActivity() {
             }
         }
         popup.show()
+    }
+
+    private fun showGroupMenu(anchor: View) {
+        val songs = currentSongs.map { it.song }
+        if (songs.isEmpty()) return
+        androidx.appcompat.widget.PopupMenu(this, anchor).apply {
+            menuInflater.inflate(R.menu.menu_group_options, menu)
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    R.id.action_group_play_all -> {
+                        play(songs, 0)
+                        true
+                    }
+                    R.id.action_group_add_queue -> {
+                        addAllToQueue(songs)
+                        true
+                    }
+                    R.id.action_group_add_playlist -> {
+                        showAddToPlaylistDialog(songs)
+                        true
+                    }
+                    else -> false
+                }
+            }
+            show()
+        }
     }
 
     private fun showPlaylistMenu(summary: PlaylistSummary, anchor: View) {
@@ -915,14 +915,13 @@ class MainActivity : BaseActivity() {
 
     private fun playNext(song: Song) {
         val player = controller ?: return
-        val item = toMediaItem(song)
-        if (player.mediaItemCount == 0) {
-            player.setMediaItem(item)
-            player.prepare()
-            player.play()
-        } else {
-            val index = (player.currentMediaItemIndex + 1).coerceIn(0, player.mediaItemCount)
-            player.addMediaItem(index, item)
+        disableShuffleForManual(player)
+        val started = QueueEditor.addManual(
+            player,
+            listOf(toMediaItem(song, manual = true)),
+            atFront = true,
+        )
+        if (!started) {
             Snackbar.make(binding.root, R.string.song_playing_next, Snackbar.LENGTH_SHORT).show()
         }
         persistQueue()
@@ -931,14 +930,47 @@ class MainActivity : BaseActivity() {
 
     private fun addToQueue(song: Song) {
         val player = controller ?: return
-        player.addMediaItem(toMediaItem(song))
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        disableShuffleForManual(player)
+        val started = QueueEditor.addManual(player, listOf(toMediaItem(song, manual = true)))
+        if (!started) {
+            Snackbar.make(binding.root, R.string.song_added_to_queue, Snackbar.LENGTH_SHORT).show()
+        }
         persistQueue()
         updateMiniPlayer()
-        Snackbar.make(binding.root, R.string.song_added_to_queue, Snackbar.LENGTH_SHORT).show()
     }
 
-    private fun showAddToPlaylistDialog(song: Song) {
+    /** Con aleatorio activo no se puede garantizar la prioridad de lo manual. */
+    private fun disableShuffleForManual(player: MediaController) {
+        if (!player.shuffleModeEnabled) return
+        player.shuffleModeEnabled = false
+        Snackbar.make(
+            binding.root,
+            R.string.shuffle_off_for_queue,
+            Snackbar.LENGTH_SHORT,
+        ).show()
+    }
+
+    private fun addAllToQueue(songs: List<Song>) {
+        val player = controller ?: return
+        if (songs.isEmpty()) return
+        disableShuffleForManual(player)
+        val started = QueueEditor.addManual(
+            player,
+            songs.map { toMediaItem(it, manual = true) },
+        )
+        if (!started) {
+            Snackbar.make(
+                binding.root,
+                getString(R.string.group_added_to_queue, songs.size),
+                Snackbar.LENGTH_SHORT,
+            ).show()
+        }
+        persistQueue()
+        updateMiniPlayer()
+    }
+
+    private fun showAddToPlaylistDialog(songs: List<Song>) {
+        if (songs.isEmpty()) return
         lifecycleScope.launch {
             val playlists = withContext(Dispatchers.IO) {
                 (application as MusiclyApp).playlistRepository.summariesOnce()
@@ -950,9 +982,9 @@ class MainActivity : BaseActivity() {
                 .setTitle(R.string.add_to_playlist)
                 .setItems(labels.toTypedArray()) { _, which ->
                     if (which == playlists.size) {
-                        showNewPlaylistDialog(song)
+                        showNewPlaylistDialog(songs)
                     } else {
-                        addSongToPlaylist(playlists[which], song)
+                        addSongsToPlaylist(playlists[which], songs)
                     }
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -960,7 +992,7 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    private fun showNewPlaylistDialog(song: Song) {
+    private fun showNewPlaylistDialog(songs: List<Song>) {
         val dialogBinding = DialogEditTextBinding.inflate(layoutInflater)
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.new_playlist)
@@ -972,11 +1004,11 @@ class MainActivity : BaseActivity() {
                     val added = withContext(Dispatchers.IO) {
                         val repo = (application as MusiclyApp).playlistRepository
                         val id = repo.create(name)
-                        repo.addSong(id, song.mediaId)
+                        repo.addSongs(id, songs.map { it.mediaId })
                     }
                     Snackbar.make(
                         binding.root,
-                        getString(R.string.song_added_to_playlist, name),
+                        getString(R.string.group_added_to_playlist, added, name),
                         Snackbar.LENGTH_SHORT,
                     ).show()
                 }
@@ -985,18 +1017,19 @@ class MainActivity : BaseActivity() {
             .show()
     }
 
-    private fun addSongToPlaylist(summary: PlaylistSummary, song: Song) {
+    private fun addSongsToPlaylist(summary: PlaylistSummary, songs: List<Song>) {
         lifecycleScope.launch {
             val added = withContext(Dispatchers.IO) {
-                (application as MusiclyApp).playlistRepository.addSong(
+                (application as MusiclyApp).playlistRepository.addSongs(
                     summary.playlist.id,
-                    song.mediaId,
+                    songs.map { it.mediaId },
                 )
             }
-            val message = getString(
-                if (added) R.string.song_added_to_playlist else R.string.song_already_in_playlist,
-                summary.playlist.name,
-            )
+            val message = if (added > 0) {
+                getString(R.string.group_added_to_playlist, added, summary.playlist.name)
+            } else {
+                getString(R.string.songs_already_in_playlist, summary.playlist.name)
+            }
             Snackbar.make(binding.root, message, Snackbar.LENGTH_SHORT).show()
         }
     }

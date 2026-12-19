@@ -108,6 +108,17 @@ interface PlaylistDao {
     }
 
     @Transaction
+    suspend fun addSongs(playlistId: Long, songIds: List<Long>): Int {
+        var added = 0
+        songIds.forEach { songId ->
+            if (insertSong(PlaylistSong(playlistId, songId, nextPosition(playlistId))) != -1L) {
+                added++
+            }
+        }
+        return added
+    }
+
+    @Transaction
     suspend fun addSongChecked(playlistId: Long, songId: Long): Boolean =
         insertSong(PlaylistSong(playlistId, songId, nextPosition(playlistId))) != -1L
 

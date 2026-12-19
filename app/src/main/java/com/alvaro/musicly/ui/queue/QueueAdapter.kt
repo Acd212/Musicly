@@ -25,7 +25,7 @@ class QueueAdapter(
 ) : RecyclerView.Adapter<QueueAdapter.QueueViewHolder>() {
 
     private var items: List<QueueEntry> = emptyList()
-    private var currentMediaKey: String? = null
+    private var currentIndex: Int? = null
     private var isPlaying: Boolean = false
 
     fun submit(newItems: List<QueueEntry>) {
@@ -33,10 +33,10 @@ class QueueAdapter(
         notifyDataSetChanged()
     }
 
-    /** Marca el elemento que está sonando y si está en reproducción o en pausa. */
-    fun setNowPlaying(mediaKey: String?, isPlaying: Boolean) {
-        if (currentMediaKey == mediaKey && this.isPlaying == isPlaying) return
-        currentMediaKey = mediaKey
+    /** Marca el elemento que está sonando (por índice real) y si está en reproducción. */
+    fun setNowPlaying(index: Int?, isPlaying: Boolean) {
+        if (currentIndex == index && this.isPlaying == isPlaying) return
+        currentIndex = index
         this.isPlaying = isPlaying
         notifyDataSetChanged()
     }
@@ -66,7 +66,7 @@ class QueueAdapter(
 
         fun bind(entry: QueueEntry) {
             val context = binding.root.context
-            val isCurrent = entry.mediaKey == currentMediaKey
+            val isCurrent = entry.index == currentIndex
             binding.queueCurrent.visibility =
                 if (isCurrent) android.view.View.VISIBLE else android.view.View.GONE
             if (isCurrent) {
@@ -88,6 +88,10 @@ class QueueAdapter(
             binding.queueDownload.contentDescription =
                 context.getString(com.alvaro.musicly.R.string.download)
             binding.queueDownload.setOnClickListener { onDownload(entry) }
+            // La canción actual queda fija: no se arrastra ni se quita.
+            val editable = if (isCurrent) android.view.View.GONE else android.view.View.VISIBLE
+            binding.queueDrag.visibility = editable
+            binding.queueRemove.visibility = editable
             binding.queueRemove.contentDescription =
                 binding.root.context.getString(com.alvaro.musicly.R.string.remove_from_queue)
             binding.queueRemove.setOnClickListener { onRemove(entry.index) }

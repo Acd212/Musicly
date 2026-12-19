@@ -3,6 +3,8 @@ package com.alvaro.musicly.ui.playlists
 import androidx.media3.session.MediaController
 import com.alvaro.musicly.data.local.PlaylistEntry
 import com.alvaro.musicly.data.youtube.YouTubeRepository
+import com.alvaro.musicly.ui.queue.QueueEditor
+import com.alvaro.musicly.ui.queue.QueueMarkers
 
 /** Reproducir una lista o añadirla a la cola actual, resolviendo YouTube. */
 object PlaylistActions {
@@ -33,12 +35,7 @@ object PlaylistActions {
         if (player == null) return Outcome(0, 0, true)
         val result = PlaylistMediaItems.build(entries, youTubeRepository)
         if (result.items.isEmpty()) return Outcome(0, result.skipped, true)
-        val wasEmpty = player.mediaItemCount == 0
-        player.addMediaItems(result.items)
-        if (wasEmpty) {
-            player.prepare()
-            player.play()
-        }
+        QueueEditor.addManual(player, result.items.map(QueueMarkers::markManual))
         return Outcome(result.items.size, result.skipped, false)
     }
 }

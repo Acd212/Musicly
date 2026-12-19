@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.alvaro.musicly.MusiclyApp
 import com.alvaro.musicly.R
+import com.alvaro.musicly.data.local.QueueItem
 import com.alvaro.musicly.data.local.SavedQueue
 import com.alvaro.musicly.data.local.Song
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -160,14 +161,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveQueue(
-        songIds: List<Long>,
+        items: List<QueueItem>,
         currentIndex: Int,
         positionMs: Long,
         shuffle: Boolean,
         repeatMode: Int,
     ) {
         viewModelScope.launch {
-            repository.saveQueue(songIds, currentIndex, positionMs, shuffle, repeatMode)
+            repository.saveQueue(items, currentIndex, positionMs, shuffle, repeatMode)
         }
     }
 

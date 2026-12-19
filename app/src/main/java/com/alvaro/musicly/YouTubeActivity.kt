@@ -32,6 +32,9 @@ import com.alvaro.musicly.databinding.ActivityYoutubeBinding
 import com.alvaro.musicly.ui.downloads.DownloadRequestDialog
 import com.alvaro.musicly.playback.PlaybackService
 import com.alvaro.musicly.ui.common.MiniPlayerCoverLoader
+import com.alvaro.musicly.data.local.QueueItem
+import com.alvaro.musicly.ui.queue.QueueEditor
+import com.alvaro.musicly.ui.queue.QueueMarkers
 import com.alvaro.musicly.ui.youtube.YouTubeAdapter
 import com.alvaro.musicly.ui.youtube.YouTubeUiState
 import com.alvaro.musicly.ui.youtube.YouTubeViewModel
@@ -347,17 +350,25 @@ class YouTubeActivity : BaseActivity() {
                     Snackbar.make(binding.root, R.string.youtube_error_playback, Snackbar.LENGTH_LONG).show()
                     return@launch
                 }
-                val wasEmpty = player.mediaItemCount == 0
-                player.addMediaItem(toMediaItem(video, audio))
-                if (wasEmpty) {
-                    player.prepare()
-                    player.play()
+                if (player.shuffleModeEnabled) {
+                    player.shuffleModeEnabled = false
+                    Snackbar.make(
+                        binding.root,
+                        R.string.shuffle_off_for_queue,
+                        Snackbar.LENGTH_SHORT,
+                    ).show()
                 }
-                Snackbar.make(
-                    binding.root,
-                    R.string.youtube_added_to_queue,
-                    Snackbar.LENGTH_SHORT,
-                ).show()
+                val started = QueueEditor.addManual(
+                    player,
+                    listOf(toMediaItem(video, audio, manual = true)),
+                )
+                if (!started) {
+                    Snackbar.make(
+                        binding.root,
+                        R.string.youtube_added_to_queue,
+                        Snackbar.LENGTH_SHORT,
+                    ).show()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -410,7 +421,11 @@ class YouTubeActivity : BaseActivity() {
         }
     }
 
-    private fun toMediaItem(video: YouTubeVideo, audio: YouTubeAudio): MediaItem {
+    private fun toMediaItem(
+        video: YouTubeVideo,
+        audio: YouTubeAudio,
+        manual: Boolean = false,
+    ): MediaItem {
         val metadata = MediaMetadata.Builder()
             .setTitle(video.title)
             .setArtist(video.uploader)
@@ -422,7 +437,7 @@ class YouTubeActivity : BaseActivity() {
         return MediaItem.Builder()
             .setMediaId("yt:${video.videoId}")
             .setUri(audio.url)
-            .setMediaMetadata(metadata)
+            .setMediaMetadata(QueueMarkers.metadata(metadata, manual))
             .build()
     }
 
@@ -463,17 +478,19 @@ class YouTubeActivity : BaseActivity() {
     private fun persistLocalQueue() {
         val player = controller ?: return
         if (player.mediaItemCount == 0) return
-        val ids = (0 until player.mediaItemCount).mapNotNull { index ->
-            player.getMediaItemAt(index).mediaId.toLongOrNull()
+        val items = (0 until player.mediaItemCount).mapNotNull { index ->
+            val item = player.getMediaItemAt(index)
+            val songId = item.mediaId.toLongOrNull() ?: return@mapNotNull null
+            QueueItem(index, songId, QueueMarkers.isManual(item))
         }
-        if (ids.size != player.mediaItemCount) return
+        if (items.size != player.mediaItemCount) return
         val repository = (application as MusiclyApp).libraryRepository
         val currentIndex = player.currentMediaItemIndex
         val position = player.currentPosition
         val shuffle = player.shuffleModeEnabled
         val repeat = player.repeatMode
         lifecycleScope.launch {
-            repository.saveQueue(ids, currentIndex, position, shuffle, repeat)
+            repository.saveQueue(items, currentIndex, position, shuffle, repeat)
         }
     }
 

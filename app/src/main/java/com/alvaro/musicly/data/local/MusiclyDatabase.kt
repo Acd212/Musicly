@@ -21,7 +21,7 @@ import com.alvaro.musicly.data.download.DownloadItem
         PlaylistYouTubeItem::class,
         DownloadItem::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class MusiclyDatabase : RoomDatabase() {
@@ -96,6 +96,15 @@ abstract class MusiclyDatabase : RoomDatabase() {
             }
         }
 
+        /** v6 → v7: marca de canciones añadidas a mano a la cola. */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `queue_items` ADD COLUMN `manual` INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
         @Volatile
         private var instance: MusiclyDatabase? = null
 
@@ -106,8 +115,8 @@ abstract class MusiclyDatabase : RoomDatabase() {
                     MusiclyDatabase::class.java,
                     "musicly.db",
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
-                    // La restauración de backups valida user_version 3..6 antes de
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    // La restauración de backups valida user_version 3..7 antes de
                     // aplicarse, así que este fallback no puede destruir datos con
                     // una copia de versión futura. Se mantiene para actualizaciones
                     // de la app que aún no tengan migración explícita.

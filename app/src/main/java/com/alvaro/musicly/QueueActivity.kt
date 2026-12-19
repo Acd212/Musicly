@@ -25,7 +25,10 @@ import com.alvaro.musicly.ui.common.BaseActivity
 import com.alvaro.musicly.ui.common.MiniPlayerController
 import com.alvaro.musicly.ui.downloads.DownloadRequestDialog
 import com.alvaro.musicly.ui.queue.QueueAdapter
+import com.alvaro.musicly.ui.queue.QueueEditor
 import com.alvaro.musicly.ui.queue.QueueEntry
+import com.alvaro.musicly.ui.queue.QueueMarkers
+import com.alvaro.musicly.ui.queue.QueueModel
 import com.alvaro.musicly.ui.queue.QueueViewModel
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
@@ -135,9 +138,10 @@ class QueueActivity : BaseActivity() {
             ): Boolean {
                 val from = viewHolder.bindingAdapterPosition
                 val to = target.bindingAdapterPosition
-                if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION) return false
+                if (from <= 0 || to <= 0) return false
+                if (from !in currentEntries.indices || to !in currentEntries.indices) return false
                 adapter.move(from, to)
-                controller?.moveMediaItem(from, to)
+                controller?.moveMediaItem(currentEntries[from].index, currentEntries[to].index)
                 return true
             }
 
@@ -150,7 +154,11 @@ class QueueActivity : BaseActivity() {
 
     private fun refreshQueue() {
         val player = controller ?: return
-        val entries = (0 until player.mediaItemCount).map { index ->
+        val manualFlags = (0 until player.mediaItemCount).map { index ->
+            QueueMarkers.isManual(player.getMediaItemAt(index))
+        }
+        val currentIndex = player.currentMediaItemIndex
+        val entries = QueueModel.visible(manualFlags, currentIndex).map { index ->
             val item = player.getMediaItemAt(index)
             val mediaKey = item.mediaId
             val isYouTube = mediaKey.startsWith("yt:")
@@ -167,7 +175,10 @@ class QueueActivity : BaseActivity() {
             )
         }
         adapter.submit(entries)
-        adapter.setNowPlaying(player.currentMediaItem?.mediaId, player.isPlaying)
+        adapter.setNowPlaying(
+            if (entries.isEmpty()) null else currentIndex,
+            player.isPlaying,
+        )
         binding.emptyQueue.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
         currentEntries = entries
         binding.toolbar.menu.findItem(R.id.action_download_youtube)?.isVisible =
@@ -265,20 +276,21 @@ class QueueActivity : BaseActivity() {
 
     private fun refreshIndicator() {
         val player = controller ?: return
-        adapter.setNowPlaying(player.currentMediaItem?.mediaId, player.isPlaying)
+        adapter.setNowPlaying(player.currentMediaItemIndex, player.isPlaying)
     }
 
     private fun confirmClearQueue() {
         val player = controller ?: return
-        if (player.mediaItemCount == 0) {
-            Snackbar.make(binding.root, R.string.queue_empty, Snackbar.LENGTH_SHORT).show()
+        val indices = QueueEditor.pendingManualIndices(player)
+        if (indices.isEmpty()) {
+            Snackbar.make(binding.root, R.string.queue_no_manual, Snackbar.LENGTH_SHORT).show()
             return
         }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.clear_queue_title)
             .setMessage(R.string.clear_queue_message)
             .setPositiveButton(R.string.clear_queue_confirm) { _, _ ->
-                controller?.clearMediaItems()
+                indices.sortedDescending().forEach { player.removeMediaItem(it) }
                 refreshQueue()
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -286,12 +298,7 @@ class QueueActivity : BaseActivity() {
     }
 
     private fun showSaveDialog() {
-        val player = controller ?: return
-        if (player.mediaItemCount == 0) {
-            Snackbar.make(binding.root, R.string.queue_empty, Snackbar.LENGTH_SHORT).show()
-            return
-        }
-        val entries = queueAppendEntries(player)
+        val entries = queueAppendEntries(currentEntries)
         if (entries.isEmpty()) {
             Snackbar.make(binding.root, R.string.queue_empty, Snackbar.LENGTH_SHORT).show()
             return
@@ -346,26 +353,24 @@ class QueueActivity : BaseActivity() {
             .show()
     }
 
-    /** Convierte la cola en entradas de lista en su orden actual. */
-    private fun queueAppendEntries(player: MediaController): List<PlaylistAppend> =
-        (0 until player.mediaItemCount).mapNotNull { index ->
-            val item = player.getMediaItemAt(index)
-            val key = item.mediaId
-            if (key.startsWith("yt:")) {
-                val metadata = item.mediaMetadata
+    /** Convierte la cola visible (actual + manuales pendientes) en entradas de lista. */
+    private fun queueAppendEntries(entries: List<QueueEntry>): List<PlaylistAppend> =
+        entries.mapNotNull { entry ->
+            if (entry.isYouTube) {
+                val videoId = entry.videoId ?: return@mapNotNull null
                 PlaylistAppend.YouTube(
                     PlaylistYouTubeItem(
                         playlistId = 0,
-                        videoId = key.removePrefix("yt:"),
-                        title = metadata.title?.toString().orEmpty(),
-                        uploader = metadata.artist?.toString().orEmpty(),
-                        thumbnailUrl = metadata.artworkUri?.toString(),
-                        durationSeconds = (metadata.durationMs ?: 0L) / 1000,
+                        videoId = videoId,
+                        title = entry.title,
+                        uploader = entry.artist,
+                        thumbnailUrl = entry.thumbnailUrl,
+                        durationSeconds = entry.durationSeconds,
                         position = 0,
                     ),
                 )
             } else {
-                key.toLongOrNull()?.let(PlaylistAppend::Song)
+                entry.mediaId?.let(PlaylistAppend::Song)
             }
         }
 }

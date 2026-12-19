@@ -33,9 +33,8 @@ class PlaylistRepository(
 
     suspend fun delete(id: Long) = playlistDao.delete(id)
 
-    suspend fun addSongs(playlistId: Long, songIds: List<Long>) {
-        songIds.forEach { playlistDao.addSong(playlistId, it) }
-    }
+    suspend fun addSongs(playlistId: Long, songIds: List<Long>): Int =
+        playlistDao.addSongs(playlistId, songIds)
 
     /** Devuelve true si la canción se añadió; false si ya estaba en la lista. */
     suspend fun addSong(playlistId: Long, songId: Long): Boolean =

@@ -14,8 +14,13 @@ data class LibraryScanResult(
     val newSongs: List<Song>,
 )
 
+data class SavedQueueEntry(
+    val song: Song,
+    val manual: Boolean,
+)
+
 data class SavedQueue(
-    val songs: List<Song>,
+    val entries: List<SavedQueueEntry>,
     val currentIndex: Int,
     val positionMs: Long,
     val shuffle: Boolean,
@@ -86,15 +91,15 @@ class MusicLibraryRepository(
     }
 
     suspend fun saveQueue(
-        songIds: List<Long>,
+        items: List<QueueItem>,
         currentIndex: Int,
         positionMs: Long,
         shuffle: Boolean,
         repeatMode: Int,
     ) {
-        if (songIds.isEmpty()) return
+        if (items.isEmpty()) return
         queueDao.saveQueue(
-            songIds = songIds,
+            items = items,
             state = QueueState(
                 currentIndex = currentIndex,
                 positionMs = positionMs,
@@ -105,15 +110,17 @@ class MusicLibraryRepository(
     }
 
     suspend fun loadQueue(): SavedQueue? {
-        val ids = queueDao.loadSongIds()
+        val items = queueDao.loadItems()
         val state = queueDao.loadState()
-        if (ids.isEmpty() || state == null) return null
-        val byId = songDao.byIds(ids).associateBy { it.mediaId }
-        val ordered = ids.mapNotNull { byId[it] }
-        if (ordered.isEmpty()) return null
+        if (items.isEmpty() || state == null) return null
+        val byId = songDao.byIds(items.map { it.songId }).associateBy { it.mediaId }
+        val entries = items.mapNotNull { item ->
+            byId[item.songId]?.let { SavedQueueEntry(it, item.manual) }
+        }
+        if (entries.isEmpty()) return null
         return SavedQueue(
-            songs = ordered,
-            currentIndex = state.currentIndex.coerceIn(0, ordered.lastIndex),
+            entries = entries,
+            currentIndex = state.currentIndex.coerceIn(0, entries.lastIndex),
             positionMs = state.positionMs.coerceAtLeast(0),
             shuffle = state.shuffle,
             repeatMode = state.repeatMode,
