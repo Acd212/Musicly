@@ -31,17 +31,24 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
-/** Procesa la cola de descargas en primer plano con notificación de progreso. */
+/**
+ * Procesa la cola de descargas en primer plano con notificación de progreso.
+ * Varios workers (1-4 según ajuste) reclaman pendientes de forma atómica.
+ */
 class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -49,13 +56,19 @@ class DownloadService : Service() {
     private lateinit var settings: AppSettings
     private lateinit var processor: DownloadProcessor
     private var queueJob: Job? = null
-    private var itemJob: Job? = null
-    private var currentId: Long? = null
+
+    private val activeJobs = ConcurrentHashMap<Long, Job>()
+    private val activeItems = ConcurrentHashMap<Long, DownloadItem>()
+    private val pausedIds = ConcurrentHashMap.newKeySet<Long>()
+
     private var wakeLock: PowerManager.WakeLock? = null
     private var foregroundStarted = false
     private var waitingForWifi = false
-    private var pauseRequested = false
+
+    @Volatile
+    private var pauseAllRequested = false
     private var wifiGate: ((Boolean) -> Unit)? = null
+    private var wifiWatcher: ConnectivityManager.NetworkCallback? = null
 
     private val cancelReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -67,14 +80,7 @@ class DownloadService : Service() {
     private val pauseReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val id = intent?.getLongExtra(EXTRA_ID, ID_ALL) ?: ID_ALL
-            pauseRequested = true
-            // Si se está esperando Wi-Fi, se corta la espera (los pendientes quedan en espera).
-            wifiGate?.invoke(false)
-            if (id == ID_ALL || id == currentId) itemJob?.cancel()
-            scope.launch {
-                dao.pausePending()
-                updateNotification(null)
-            }
+            if (id == ID_ALL) pauseAll() else pauseItem(id)
         }
     }
 
@@ -117,35 +123,74 @@ class DownloadService : Service() {
 
     private fun startQueue() {
         if (queueJob?.isActive == true) return
-        queueJob = scope.launch {
+        pauseAllRequested = false
+        val job = scope.launch {
             dao.resetInterrupted()
             acquireWakeLock()
             try {
-                while (isActive) {
-                    if (dao.pendingCount() == 0) break
-                    if (settings.downloadWifiOnly && !isOnWifi()) {
-                        waitingForWifi = true
-                        updateNotification(null)
-                        releaseWakeLock()
-                        val wifi = withTimeoutOrNull(WIFI_WAIT_TIMEOUT_MS) { awaitWifi() } ?: false
-                        waitingForWifi = false
-                        if (!wifi || !isActive) break
-                        acquireWakeLock()
+                if (settings.downloadWifiOnly && !isOnWifi()) {
+                    waitingForWifi = true
+                    updateNotification(null)
+                    releaseWakeLock()
+                    val wifi = withTimeoutOrNull(WIFI_WAIT_TIMEOUT_MS) { awaitWifi() } ?: false
+                    waitingForWifi = false
+                    if (!wifi || !isActive) return@launch
+                    acquireWakeLock()
+                }
+                registerWifiWatcher()
+                supervisorScope {
+                    val workers = (1..settings.downloadConcurrency.coerceIn(1, 4)).map {
+                        launch { worker() }
                     }
-                    val item = dao.nextPending() ?: break
-                    currentId = item.id
-                    pauseRequested = false
-                    itemJob = launch { processItem(item) }
-                    itemJob?.join()
+                    workers.forEach { it.join() }
                 }
             } finally {
+                unregisterWifiWatcher()
                 releaseWakeLock()
-                withContext(NonCancellable) {
-                    if (foregroundStarted) {
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        foregroundStarted = false
+                pausedIds.clear()
+                queueJob = null
+                val pending = runCatching { dao.pendingCount() }.getOrDefault(0)
+                if (pending > 0 && !pauseAllRequested) {
+                    // Llegaron elementos nuevos mientras terminaba: sigue sin bajar el servicio.
+                    startQueue()
+                } else {
+                    withContext(NonCancellable) {
+                        if (foregroundStarted) {
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            foregroundStarted = false
+                        }
+                        stopSelf()
                     }
-                    stopSelf()
+                }
+            }
+        }
+        queueJob = job
+    }
+
+    /** Un worker: reclama pendientes hasta que no queden o se pida pausa. */
+    private suspend fun worker() = coroutineScope {
+        while (isActive && !pauseAllRequested) {
+            if (settings.downloadWifiOnly && !isOnWifi()) {
+                pauseAll()
+                break
+            }
+            val item = dao.claimNextPending()
+            if (item == null) {
+                // Si otro worker sigue activo, espera: puede entrar un pendiente nuevo.
+                if (activeJobs.isEmpty() && dao.pendingCount() == 0) break
+                delay(500)
+                continue
+            }
+            val job = launch { processItem(item) }
+            activeJobs[item.id] = job
+            job.join()
+            activeJobs.remove(item.id)
+            if (pausedIds.remove(item.id)) {
+                // Un elemento reclamado que no llegó a procesarse se queda en pausa.
+                dao.byId(item.id)?.let { current ->
+                    if (current.status == DownloadStatus.DOWNLOADING) {
+                        dao.update(current.copy(status = DownloadStatus.PAUSED, error = null))
+                    }
                 }
             }
         }
@@ -161,10 +206,8 @@ class DownloadService : Service() {
             cont.resume(true)
             return@suspendCancellableCoroutine
         }
-        var callback: ConnectivityManager.NetworkCallback? = null
         fun finish(connected: Boolean) {
             if (!cont.isActive) return
-            callback?.let { runCatching { manager.unregisterNetworkCallback(it) } }
             wifiGate = null
             cont.resume(connected)
         }
@@ -173,7 +216,6 @@ class DownloadService : Service() {
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) finish(true)
             }
         }
-        callback = networkCallback
         manager.registerDefaultNetworkCallback(networkCallback)
         wifiGate = { connected -> finish(connected) }
         cont.invokeOnCancellation {
@@ -182,15 +224,39 @@ class DownloadService : Service() {
         }
     }
 
+    /** Si se pierde el Wi-Fi mientras se descarga, se pausa todo. */
+    private fun registerWifiWatcher() {
+        if (!settings.downloadWifiOnly) return
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                if (!isOnWifi()) {
+                    scope.launch { if (!pauseAllRequested) pauseAll() }
+                }
+            }
+        }
+        runCatching { manager.registerDefaultNetworkCallback(callback) }
+        wifiWatcher = callback
+    }
+
+    private fun unregisterWifiWatcher() {
+        val callback = wifiWatcher ?: return
+        wifiWatcher = null
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+        }
+    }
+
     private suspend fun processItem(item: DownloadItem) {
         val coroutineContext = currentCoroutineContext()
+        activeItems[item.id] = item
         try {
             processor.process(item) { coroutineContext.ensureActive() }
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
                 dao.byId(item.id)?.let { current ->
                     if (current.status.isActive()) {
-                        if (pauseRequested) {
+                        if (pausedIds.contains(item.id)) {
                             dao.update(current.copy(status = DownloadStatus.PAUSED, error = null))
                         } else {
                             dao.update(current.copy(status = DownloadStatus.CANCELLED))
@@ -209,8 +275,7 @@ class DownloadService : Service() {
                 )
             }
         } finally {
-            currentId = null
-            pauseRequested = false
+            activeItems.remove(item.id)
             val current = dao.byId(item.id)
             if (current != null) updateNotification(current)
             if (current?.status == DownloadStatus.COMPLETED) refreshLibraryAndMetadata()
@@ -245,10 +310,36 @@ class DownloadService : Service() {
     }
 
     private suspend fun cancelItem(id: Long) {
-        if (currentId == id) {
-            itemJob?.cancel()
+        val job = activeJobs[id]
+        if (job != null) {
+            job.cancel()
         } else {
             dao.cancelPending(id)
+        }
+    }
+
+    /** Pausa un elemento: si está activo corta su trabajo; si espera, lo marca PAUSED. */
+    private fun pauseItem(id: Long) {
+        val job = activeJobs[id]
+        if (job != null) {
+            pausedIds += id
+            job.cancel()
+        } else {
+            scope.launch { dao.pausePending(id) }
+        }
+    }
+
+    /** Pausa todos los elementos activos y pendientes. */
+    private fun pauseAll() {
+        if (pauseAllRequested) return
+        pauseAllRequested = true
+        wifiGate?.invoke(false)
+        val jobs = activeJobs.toMap()
+        jobs.keys.forEach { pausedIds += it }
+        jobs.values.forEach { it.cancel() }
+        scope.launch {
+            dao.pausePending()
+            updateNotification(null)
         }
     }
 
@@ -275,20 +366,32 @@ class DownloadService : Service() {
             Intent(this, DownloadsActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val cancelIntent = PendingIntent.getBroadcast(
+        val pauseIntent = PendingIntent.getBroadcast(
             this,
             1,
-            Intent(ACTION_CANCEL)
+            Intent(ACTION_PAUSE)
                 .setPackage(packageName)
-                .putExtra(EXTRA_ID, item?.id ?: -1L),
+                .putExtra(EXTRA_ID, ID_ALL),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val title = item?.title
-            ?: if (waitingForWifi) getString(R.string.downloads_waiting_wifi)
-            else getString(R.string.downloads_preparing)
-        val text = item?.let { DownloadStatusFormatter.format(this, it) }
-            ?: if (waitingForWifi) getString(R.string.download_wifi_required) else ""
+        val active = activeItems.values.filter { it.status.isActive() }
+        val count = active.size
+        val title = when {
+            waitingForWifi -> getString(R.string.downloads_waiting_wifi)
+            count > 1 -> getString(R.string.downloads_active_count, count)
+            else -> item?.title ?: active.firstOrNull()?.title
+                ?: getString(R.string.downloads_preparing)
+        }
+        val text = when {
+            waitingForWifi -> getString(R.string.download_wifi_required)
+            count > 1 -> getString(
+                R.string.downloads_average_progress,
+                active.sumOf { it.progress } / count,
+            )
+            else -> item?.let { DownloadStatusFormatter.format(this, it) }.orEmpty()
+        }
+
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_music_note)
             .setContentTitle(title)
@@ -298,12 +401,17 @@ class DownloadService : Service() {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
 
-        if (item != null && item.status.isActive()) {
-            builder.setProgress(100, item.progress, false)
+        val single = active.singleOrNull()
+        if (count > 1) {
+            builder.setProgress(100, active.sumOf { it.progress } / count, false)
+        } else if (single != null) {
+            builder.setProgress(100, single.progress, false)
+        }
+        if (active.isNotEmpty() || waitingForWifi) {
             builder.addAction(
-                R.drawable.ic_close,
-                getString(R.string.cancel),
-                cancelIntent,
+                R.drawable.ic_pause,
+                getString(R.string.pause_all_downloads),
+                pauseIntent,
             )
         }
         return builder.build()

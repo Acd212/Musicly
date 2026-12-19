@@ -18,6 +18,7 @@ class AlbumArtLoader(private val context: Context) {
 
     companion object {
         private val memoryCache = object : LruCache<Long, Bitmap>(6) {}
+        private const val MAX_EMBEDDED_COVER_BYTES = 20 * 1024 * 1024
 
         fun invalidate(context: Context, mediaId: Long) {
             memoryCache.remove(mediaId)
@@ -54,7 +55,9 @@ class AlbumArtLoader(private val context: Context) {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, Uri.parse(contentUri))
-            retriever.embeddedPicture?.let { decodeSampled(it) }
+            retriever.embeddedPicture
+                ?.takeIf { it.size <= MAX_EMBEDDED_COVER_BYTES }
+                ?.let { decodeSampled(it) }
         } catch (_: Exception) {
             null
         } finally {
@@ -63,18 +66,23 @@ class AlbumArtLoader(private val context: Context) {
     }
 
     private fun decodeSampled(bytes: ByteArray, targetSize: Int = 512): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (bytes.size > MAX_EMBEDDED_COVER_BYTES) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        var sampleSize = 1
-        while (bounds.outWidth / (sampleSize * 2) >= targetSize &&
-            bounds.outHeight / (sampleSize * 2) >= targetSize
-        ) {
-            sampleSize *= 2
+            var sampleSize = 1
+            while (bounds.outWidth / (sampleSize * 2) >= targetSize &&
+                bounds.outHeight / (sampleSize * 2) >= targetSize
+            ) {
+                sampleSize *= 2
+            }
+
+            val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        } catch (_: OutOfMemoryError) {
+            null
         }
-
-        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }
 }

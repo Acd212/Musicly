@@ -34,4 +34,6 @@ class PlaylistsViewModel(application: Application) : AndroidViewModel(applicatio
 
     suspend fun importM3u(name: String, entries: List<String>): Int =
         repository.importM3u(name, entries)
+
+    suspend fun entriesOf(id: Long) = repository.entriesOf(id)
 }

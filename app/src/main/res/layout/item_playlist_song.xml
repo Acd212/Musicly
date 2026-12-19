@@ -17,6 +17,16 @@
         android:src="@drawable/ic_drag_handle"
         app:tint="?attr/colorOnSurfaceVariant" />
 
+    <ImageView
+        android:id="@+id/songCurrent"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_marginStart="2dp"
+        android:contentDescription="@string/playing"
+        android:src="@drawable/ic_equalizer"
+        android:visibility="gone"
+        app:tint="?attr/colorPrimary" />
+
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"

@@ -57,6 +57,16 @@ interface PlaylistDao {
     )
     suspend fun songsOf(playlistId: Long): List<Song>
 
+    @Query(
+        """
+        SELECT s.*, ps.position AS position FROM playlist_songs ps
+        JOIN songs s ON s.mediaId = ps.songId
+        WHERE ps.playlistId = :playlistId
+        ORDER BY ps.position
+        """,
+    )
+    suspend fun songEntriesOnce(playlistId: Long): List<PlaylistSongEntry>
+
     @Insert
     suspend fun insert(playlist: Playlist): Long
 
@@ -119,6 +129,9 @@ interface PlaylistDao {
 
     @Query("SELECT * FROM playlist_youtube WHERE playlistId = :playlistId ORDER BY position")
     fun observeYouTubeItems(playlistId: Long): Flow<List<PlaylistYouTubeItem>>
+
+    @Query("SELECT * FROM playlist_youtube WHERE playlistId = :playlistId ORDER BY position")
+    suspend fun youTubeItemsOnce(playlistId: Long): List<PlaylistYouTubeItem>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertYouTubeItem(item: PlaylistYouTubeItem): Long

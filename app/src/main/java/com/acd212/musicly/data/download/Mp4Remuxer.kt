@@ -38,7 +38,13 @@ object Mp4Remuxer {
             while (true) {
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break
-                info.set(0, size, extractor.sampleTime, extractor.sampleFlags)
+                // Los flags del extractor y de MediaCodec comparten el bit de sincronización.
+                val flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                info.set(0, size, extractor.sampleTime, flags)
                 muxer.writeSampleData(outTrack, buffer, info)
                 extractor.advance()
             }

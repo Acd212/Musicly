@@ -107,6 +107,10 @@ abstract class MusiclyDatabase : RoomDatabase() {
                     "musicly.db",
                 )
                     .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    // La restauración de backups valida user_version 3..6 antes de
+                    // aplicarse, así que este fallback no puede destruir datos con
+                    // una copia de versión futura. Se mantiene para actualizaciones
+                    // de la app que aún no tengan migración explícita.
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }

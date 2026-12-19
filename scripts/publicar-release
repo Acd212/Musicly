@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Compila la release, verifica el APK y la publica en GitHub con su nombre versionado.
+# Uso: scripts/publicar-release [--no-upload]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=env.sh
+source "$ROOT/scripts/env.sh"
+
+VERSION="2.0"
+TAG="v$VERSION"
+APK="$ROOT/APK/Musicly-$VERSION.apk"
+UPLOAD=1
+[[ "${1:-}" == "--no-upload" ]] && UPLOAD=0
+
+"$ROOT/scripts/compilar" assembleRelease
+if [[ ! -f "$APK" ]]; then
+    echo "No existe $APK. Revisa el nombre de salida en app/build.gradle.kts." >&2
+    exit 1
+fi
+
+echo "APK listo: $APK"
+if [[ "$UPLOAD" -eq 0 ]]; then
+    exit 0
+fi
+
+if gh release view "$TAG" >/dev/null 2>&1; then
+    echo "La release $TAG ya existe; se reemplaza el asset." >&2
+    gh release upload "$TAG" "$APK#Musicly-$VERSION.apk" --clobber
+else
+    gh release create "$TAG" \
+        "$APK#Musicly-$VERSION.apk" \
+        --title "Musicly $VERSION" \
+        --notes "Actualización $VERSION"
+fi
+
+echo "Release $TAG publicada:"
+gh release view "$TAG" --json assets --jq '.assets[].name'

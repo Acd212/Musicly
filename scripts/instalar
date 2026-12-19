@@ -7,9 +7,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=env.sh
 source "$ROOT/scripts/env.sh"
 
-APK="${1:-$ROOT/APK/app-debug.apk}"
-if [[ ! -f "$APK" ]]; then
-    echo "No existe $APK. Ejecuta antes: scripts/compilar" >&2
+APK="${1:-$(find "$ROOT/APK" -maxdepth 1 -name 'Musicly-*-debug.apk' \
+    -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)}"
+if [[ -z "$APK" || ! -f "$APK" ]]; then
+    echo "No hay APK debug en APK/. Ejecuta antes: scripts/compilar assembleDebug" >&2
     exit 1
 fi
 

@@ -9,65 +9,78 @@ import kotlin.math.max
 object CoverProcessor {
 
     private const val MAX_TARGET_BYTES = 900_000
+    private const val MAX_INPUT_DIMENSION = 32_768
 
-    fun process(bytes: ByteArray, maxSize: Int = 1000, startQuality: Int = 85): ByteArray? {
+    fun process(bytes: ByteArray, maxSize: Int = 1000, startQuality: Int = 85): ByteArray? = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        var sampleSize = 1
-        while (bounds.outWidth / (sampleSize * 2) >= maxSize &&
-            bounds.outHeight / (sampleSize * 2) >= maxSize
-        ) {
-            sampleSize *= 2
-        }
-        val decoded = BitmapFactory.decodeByteArray(
-            bytes,
-            0,
-            bytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sampleSize },
-        ) ?: return null
-
-        val longest = max(decoded.width, decoded.height)
-        val bitmap = if (longest > maxSize) {
-            val scale = maxSize.toFloat() / longest
-            Bitmap.createScaledBitmap(
-                decoded,
-                (decoded.width * scale).toInt().coerceAtLeast(1),
-                (decoded.height * scale).toInt().coerceAtLeast(1),
-                true,
-            )
+        if (!validBounds(bounds)) {
+            null
         } else {
-            decoded
-        }
+            var sampleSize = 1
+            while (bounds.outWidth / (sampleSize * 2) >= maxSize &&
+                bounds.outHeight / (sampleSize * 2) >= maxSize
+            ) {
+                sampleSize *= 2
+            }
+            val decoded = BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sampleSize },
+            ) ?: return null
 
-        var quality = startQuality
-        var result: ByteArray
-        do {
-            val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            result = out.toByteArray()
-            quality -= 10
-        } while (result.size > MAX_TARGET_BYTES && quality >= 55)
-        if (bitmap !== decoded) bitmap.recycle()
-        return result
+            val longest = max(decoded.width, decoded.height)
+            val bitmap = if (longest > maxSize) {
+                val scale = maxSize.toFloat() / longest
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * scale).toInt().coerceAtLeast(1),
+                    (decoded.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                decoded
+            }
+
+            var quality = startQuality
+            var result: ByteArray
+            do {
+                val out = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                result = out.toByteArray()
+                quality -= 10
+            } while (result.size > MAX_TARGET_BYTES && quality >= 55)
+            if (bitmap !== decoded) bitmap.recycle()
+            result
+        }
+    } catch (_: OutOfMemoryError) {
+        null
     }
 
-    fun decodePreview(bytes: ByteArray, maxSize: Int = 400): Bitmap? {
+    fun decodePreview(bytes: ByteArray, maxSize: Int = 400): Bitmap? = try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sampleSize = 1
-        while (bounds.outWidth / (sampleSize * 2) >= maxSize &&
-            bounds.outHeight / (sampleSize * 2) >= maxSize
-        ) {
-            sampleSize *= 2
+        if (!validBounds(bounds)) {
+            null
+        } else {
+            var sampleSize = 1
+            while (bounds.outWidth / (sampleSize * 2) >= maxSize &&
+                bounds.outHeight / (sampleSize * 2) >= maxSize
+            ) {
+                sampleSize *= 2
+            }
+            BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sampleSize },
+            )
         }
-        return BitmapFactory.decodeByteArray(
-            bytes,
-            0,
-            bytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sampleSize },
-        )
+    } catch (_: OutOfMemoryError) {
+        null
     }
+
+    private fun validBounds(bounds: BitmapFactory.Options): Boolean =
+        bounds.outWidth in 1..MAX_INPUT_DIMENSION && bounds.outHeight in 1..MAX_INPUT_DIMENSION
 }

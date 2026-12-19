@@ -25,18 +25,25 @@ class SongCardAdapter(
     private val onMoreClick: (Song, View) -> Unit,
 ) : ListAdapter<SongListItem, SongCardAdapter.CardViewHolder>(Diff) {
 
-    private var currentMediaId: Long? = null
+    private var currentMediaKey: String? = null
+    private var isPlaying: Boolean = false
 
-    fun setCurrentMediaId(mediaId: Long?) {
-        if (currentMediaId == mediaId) return
-        val previous = currentMediaId
-        currentMediaId = mediaId
+    fun setNowPlaying(mediaKey: String?, isPlaying: Boolean) {
+        if (currentMediaKey == mediaKey && this.isPlaying == isPlaying) return
+        val previous = currentMediaKey
+        currentMediaKey = mediaKey
+        this.isPlaying = isPlaying
         previous?.let(::positionOf)?.let(::notifyItemChanged)
-        mediaId?.let(::positionOf)?.let(::notifyItemChanged)
+        mediaKey?.let(::positionOf)?.let(::notifyItemChanged)
     }
 
-    private fun positionOf(mediaId: Long): Int? =
-        currentList.indexOfFirst { it.song.mediaId == mediaId }.takeIf { it >= 0 }
+    override fun submitList(list: List<SongListItem>?) {
+        super.submitList(list)
+        currentMediaKey?.let { key -> positionOf(key)?.let(::notifyItemChanged) }
+    }
+
+    private fun positionOf(mediaKey: String): Int? =
+        currentList.indexOfFirst { it.song.mediaId.toString() == mediaKey }.takeIf { it >= 0 }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CardViewHolder {
         val binding = ItemSongCardBinding.inflate(
@@ -67,7 +74,18 @@ class SongCardAdapter(
             val song = item.song
             val context = binding.root.context
             boundMediaId = song.mediaId
-            val isCurrent = song.mediaId == currentMediaId
+            val isCurrent = song.mediaId.toString() == currentMediaKey
+            binding.cardCurrent.visibility = if (isCurrent) View.VISIBLE else View.GONE
+            if (isCurrent) {
+                binding.cardCurrent.setImageResource(
+                    if (isPlaying) R.drawable.ic_equalizer else R.drawable.ic_play,
+                )
+                binding.cardCurrent.contentDescription = context.getString(
+                    if (isPlaying) R.string.playing else R.string.paused,
+                )
+            } else {
+                binding.cardCurrent.contentDescription = null
+            }
             binding.songCard.strokeColor = MaterialColors.getColor(
                 binding.songCard,
                 if (isCurrent) {

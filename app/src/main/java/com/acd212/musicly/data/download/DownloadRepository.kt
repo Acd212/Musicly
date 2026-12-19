@@ -17,9 +17,7 @@ class DownloadRepository(
         format: DownloadFormat,
         bitrateKbps: Int,
     ): Long {
-        val duplicate = dao.all().firstOrNull {
-            it.videoId == video.videoId && it.status.isActive()
-        }
+        val duplicate = dao.findQueuedByVideoId(video.videoId)
         if (duplicate != null) return duplicate.id
 
         val id = dao.insert(
@@ -35,6 +33,36 @@ class DownloadRepository(
         )
         start()
         return id
+    }
+
+    /**
+     * Encola varios vídeos de una vez (descarga en lote de la cola de YouTube).
+     * Ignora los que ya están en cola, arranca el servicio una sola vez y
+     * devuelve cuántos se añadieron.
+     */
+    suspend fun enqueueAll(
+        videos: List<YouTubeVideo>,
+        format: DownloadFormat,
+        bitrateKbps: Int,
+    ): Int {
+        var added = 0
+        videos.forEach { video ->
+            if (dao.findQueuedByVideoId(video.videoId) != null) return@forEach
+            dao.insert(
+                DownloadItem(
+                    videoId = video.videoId,
+                    title = video.title,
+                    uploader = video.uploader,
+                    thumbnailUrl = video.thumbnailUrl,
+                    durationSeconds = video.durationSeconds,
+                    format = format,
+                    bitrateKbps = bitrateKbps,
+                ),
+            )
+            added++
+        }
+        if (added > 0) start()
+        return added
     }
 
     fun start() = DownloadService.start(context)
@@ -62,7 +90,10 @@ class DownloadRepository(
     suspend fun pause(id: Long) {
         val item = dao.byId(id) ?: return
         when (item.status) {
-            DownloadStatus.PENDING -> dao.update(item.copy(status = DownloadStatus.PAUSED))
+            DownloadStatus.PENDING -> {
+                dao.pausePending(id)
+                DownloadService.pauseActive(context, id)
+            }
             DownloadStatus.DOWNLOADING,
             DownloadStatus.CONVERTING,
             DownloadStatus.TAGGING,

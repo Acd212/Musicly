@@ -17,6 +17,16 @@
         android:src="@drawable/ic_drag_handle"
         app:tint="?attr/colorOnSurfaceVariant" />
 
+    <ImageView
+        android:id="@+id/queueCurrent"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_marginStart="2dp"
+        android:contentDescription="@string/playing"
+        android:src="@drawable/ic_equalizer"
+        android:visibility="gone"
+        app:tint="?attr/colorPrimary" />
+
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
@@ -41,6 +51,16 @@
             android:textAppearance="@style/TextAppearance.Musicly.Caption"
             android:textColor="?attr/colorOnSurfaceVariant" />
     </LinearLayout>
+
+    <ImageButton
+        android:id="@+id/queueDownload"
+        android:layout_width="44dp"
+        android:layout_height="48dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/download"
+        android:src="@drawable/ic_download"
+        android:visibility="gone"
+        app:tint="?attr/colorPrimary" />
 
     <ImageButton
         android:id="@+id/queueRemove"

@@ -69,6 +69,28 @@ class PlaylistRepository(
     suspend fun removeYouTubeItem(playlistId: Long, videoId: String) =
         playlistDao.removeYouTubeItem(playlistId, videoId)
 
+    /** Entradas de una lista en orden mixto (canciones y YouTube por posición). */
+    suspend fun entriesOf(playlistId: Long): List<PlaylistEntry> {
+        val songs = playlistDao.songEntriesOnce(playlistId)
+            .map { PlaylistEntry.Local(it.song, it.position) }
+        val videos = playlistDao.youTubeItemsOnce(playlistId)
+            .map { PlaylistEntry.YouTube(it, it.position) }
+        return (songs + videos).sortedWith(
+            compareBy({ it.position }, { if (it is PlaylistEntry.Local) 0 else 1 }),
+        )
+    }
+
+    /** Añade entradas al final conservando el orden de inserción. */
+    suspend fun appendEntries(playlistId: Long, entries: List<PlaylistAppend>) {
+        entries.forEach { entry ->
+            when (entry) {
+                is PlaylistAppend.Song -> playlistDao.addSong(playlistId, entry.songId)
+                is PlaylistAppend.YouTube ->
+                    playlistDao.addYouTubeItem(entry.item.copy(playlistId = playlistId))
+            }
+        }
+    }
+
     /**
      * Importa un M3U: resuelve cada ruta/URI contra la biblioteca y crea la lista.
      * Devuelve cuántas canciones se pudieron emparejar.

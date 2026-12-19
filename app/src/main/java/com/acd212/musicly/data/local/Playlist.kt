@@ -79,3 +79,10 @@ sealed interface PlaylistEntry {
     data class YouTube(val item: PlaylistYouTubeItem, override val position: Int = 0) :
         PlaylistEntry
 }
+
+/** Entrada para añadir a una lista conservando el orden mixto de la cola. */
+sealed interface PlaylistAppend {
+    data class Song(val songId: Long) : PlaylistAppend
+
+    data class YouTube(val item: PlaylistYouTubeItem) : PlaylistAppend
+}
