@@ -24,19 +24,27 @@ class SongAdapter(
     private val onMoreClick: (Song, View) -> Unit,
 ) : ListAdapter<SongListItem, SongAdapter.SongViewHolder>(Diff) {
 
-    private var currentMediaId: Long? = null
+    private var currentMediaKey: String? = null
+    private var isPlaying: Boolean = false
 
-    /** Marca visualmente la canción actual del reproductor (marco + fondo seleccionado). */
-    fun setCurrentMediaId(mediaId: Long?) {
-        if (currentMediaId == mediaId) return
-        val previous = currentMediaId
-        currentMediaId = mediaId
+    /** Marca la canción actual del reproductor (marco + icono de reproducción/pausa). */
+    fun setNowPlaying(mediaKey: String?, isPlaying: Boolean) {
+        if (currentMediaKey == mediaKey && this.isPlaying == isPlaying) return
+        val previous = currentMediaKey
+        currentMediaKey = mediaKey
+        this.isPlaying = isPlaying
         previous?.let(::positionOf)?.let(::notifyItemChanged)
-        mediaId?.let(::positionOf)?.let(::notifyItemChanged)
+        mediaKey?.let(::positionOf)?.let(::notifyItemChanged)
     }
 
-    private fun positionOf(mediaId: Long): Int? =
-        currentList.indexOfFirst { it.song.mediaId == mediaId }.takeIf { it >= 0 }
+    override fun submitList(list: List<SongListItem>?) {
+        super.submitList(list)
+        // Evita que el indicador desaparezca al refrescar la biblioteca.
+        currentMediaKey?.let { key -> positionOf(key)?.let(::notifyItemChanged) }
+    }
+
+    private fun positionOf(mediaKey: String): Int? =
+        currentList.indexOfFirst { it.song.mediaId.toString() == mediaKey }.takeIf { it >= 0 }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SongViewHolder {
         val binding = ItemSongBinding.inflate(LayoutInflater.from(parent.context), parent, false)
@@ -62,9 +70,20 @@ class SongAdapter(
         fun bind(item: SongListItem) {
             val song = item.song
             boundMediaId = song.mediaId
-            val isCurrent = song.mediaId == currentMediaId
+            val isCurrent = song.mediaId.toString() == currentMediaKey
             // isSelected activa el marco del selector y expone el estado "seleccionado" a TalkBack.
             binding.root.isSelected = isCurrent
+            binding.songCurrent.visibility = if (isCurrent) View.VISIBLE else View.GONE
+            if (isCurrent) {
+                binding.songCurrent.setImageResource(
+                    if (isPlaying) R.drawable.ic_equalizer else R.drawable.ic_play,
+                )
+                binding.songCurrent.contentDescription = binding.root.context.getString(
+                    if (isPlaying) R.string.playing else R.string.paused,
+                )
+            } else {
+                binding.songCurrent.contentDescription = null
+            }
             val titleColor = MaterialColors.getColor(
                 binding.root,
                 if (isCurrent) com.google.android.material.R.attr.colorOnSecondaryContainer

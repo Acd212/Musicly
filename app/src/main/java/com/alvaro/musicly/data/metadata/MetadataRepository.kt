@@ -5,8 +5,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import com.alvaro.musicly.data.network.SafeUrls
+import com.alvaro.musicly.util.MB
+import com.alvaro.musicly.util.readLimited
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -124,6 +128,7 @@ class MetadataRepository(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
+        .addNetworkInterceptor(SafeUrls.validatingInterceptor(SafeUrls.COVER_HOSTS))
         .build(),
 ) {
 
@@ -164,26 +169,18 @@ class MetadataRepository(
         }
 
     fun fetchCover(url: String): ByteArray? = runCatching {
-        val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+        val safeUrl = SafeUrls.requireSafe(url, SafeUrls.COVER_HOSTS)
+        val request = Request.Builder().url(safeUrl).header("User-Agent", USER_AGENT).build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
             val body = response.body ?: return@use null
-            val bytes = body.byteStream().use { input ->
-                val out = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(16_384)
-                var total = 0
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    total += read
-                    if (total > MAX_COVER_BYTES) return@use null
-                    out.write(buffer, 0, read)
-                }
-                out.toByteArray()
-            }
-            bytes
+            if (body.contentLength() > MAX_COVER_BYTES) return@use null
+            body.byteStream().readLimited(MAX_COVER_BYTES)
         }
     }.getOrNull()
+
+    private fun ResponseBody.limitedString(): String =
+        byteStream().readLimited(MAX_JSON_BYTES).toString(Charsets.UTF_8)
 
     private fun searchMusicBrainz(title: String, artist: String): List<MetadataCandidate> {
         val query = buildString {
@@ -206,7 +203,7 @@ class MetadataRepository(
             .build()
         val body = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("MusicBrainz HTTP ${response.code}")
-            response.body?.string().orEmpty()
+            response.body?.limitedString().orEmpty()
         }
         val parsed = json.decodeFromString(MbSearchResponse.serializer(), body)
         return parsed.recordings.mapNotNull { recording ->
@@ -261,7 +258,7 @@ class MetadataRepository(
             .build()
         val body = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("iTunes HTTP ${response.code}")
-            response.body?.string().orEmpty()
+            response.body?.limitedString().orEmpty()
         }
         val parsed = json.decodeFromString(ItunesResponse.serializer(), body)
         return parsed.results.mapNotNull { track ->
@@ -295,7 +292,7 @@ class MetadataRepository(
             .build()
         val body = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Deezer HTTP ${response.code}")
-            response.body?.string().orEmpty()
+            response.body?.limitedString().orEmpty()
         }
         val parsed = json.decodeFromString(DeezerSearchResponse.serializer(), body)
         return parsed.data.mapNotNull { track ->
@@ -325,7 +322,8 @@ class MetadataRepository(
 
     private companion object {
         const val USER_AGENT = "Musicly/0.1.0 ( personal music app )"
-        const val MAX_COVER_BYTES = 6 * 1024 * 1024
+        const val MAX_COVER_BYTES = 10 * MB
+        const val MAX_JSON_BYTES = 2 * MB
         val PREFERRED_RELEASE_TYPES = setOf("Album", "Single", "EP")
     }
 }

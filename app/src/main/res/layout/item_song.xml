@@ -78,6 +78,16 @@
         android:textAppearance="@style/TextAppearance.Musicly.Caption"
         android:textColor="?attr/colorOnSurfaceVariant" />
 
+    <ImageView
+        android:id="@+id/songCurrent"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_marginStart="6dp"
+        android:contentDescription="@string/playing"
+        android:src="@drawable/ic_equalizer"
+        android:visibility="gone"
+        app:tint="?attr/colorPrimary" />
+
     <ImageButton
         android:id="@+id/songFavorite"
         android:layout_width="44dp"

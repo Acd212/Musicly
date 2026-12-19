@@ -4,14 +4,20 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.Manifest
+import android.graphics.Bitmap
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Bundle
+import android.util.LruCache
 import android.view.View
 import android.widget.Toast
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
+import com.alvaro.musicly.ui.common.BaseActivity
+import com.alvaro.musicly.ui.common.BlurUtils
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -22,7 +28,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import coil.Coil
 import coil.load
+import coil.request.ImageRequest
 import com.alvaro.musicly.data.metadata.AlbumArtLoader
 import com.alvaro.musicly.data.download.DownloadFormat
 import com.alvaro.musicly.data.local.AppSettings
@@ -35,11 +43,13 @@ import com.alvaro.musicly.ui.nowplaying.NowPlayingViewModel
 import com.alvaro.musicly.util.formatDuration
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class NowPlayingActivity : AppCompatActivity() {
+class NowPlayingActivity : BaseActivity() {
 
     private lateinit var binding: ActivityNowPlayingBinding
     private val viewModel: NowPlayingViewModel by viewModels()
@@ -49,6 +59,8 @@ class NowPlayingActivity : AppCompatActivity() {
     private var controller: MediaController? = null
     private var currentSongId: Long? = null
     private var coverJob: Job? = null
+    private var blurJob: Job? = null
+    private val blurCache = object : LruCache<String, Bitmap>(4) {}
     private var lastPosition = -1L
     private var lastTimerTitle: String? = null
     private var pendingDownloadVideo: YouTubeVideo? = null
@@ -188,8 +200,16 @@ class NowPlayingActivity : AppCompatActivity() {
         observeProgress()
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Relee el ajuste por si se cambió en Ajustes mientras la pantalla estaba abierta.
+        updateBlurBackground()
+    }
+
     override fun onDestroy() {
         coverJob?.cancel()
+        blurJob?.cancel()
+        blurCache.evictAll()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
@@ -299,6 +319,70 @@ class NowPlayingActivity : AppCompatActivity() {
             binding.coverArt.setImageDrawable(null)
             binding.coverArt.visibility = View.GONE
             binding.coverFallback.visibility = View.VISIBLE
+        }
+        updateBlurBackground()
+    }
+
+    /** Aplica o retira el fondo difuminado según el ajuste y la pista actual. */
+    private fun updateBlurBackground() {
+        val enabled = (application as MusiclyApp).settings.nowPlayingBlurBackground
+        if (!enabled) {
+            blurJob?.cancel()
+            binding.npBlurBackground.visibility = View.GONE
+            binding.npScrim.visibility = View.GONE
+            return
+        }
+        controller?.currentMediaItem?.let(::loadBlur)
+    }
+
+    private fun loadBlur(item: MediaItem) {
+        val key = item.mediaId
+        blurCache.get(key)?.let {
+            showBlur(it)
+            return
+        }
+        blurJob?.cancel()
+        blurJob = lifecycleScope.launch {
+            val cover = coverBitmap(item) ?: return@launch
+            val prepared = withContext(Dispatchers.Default) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // API 31+ difumina la vista con RenderEffect: basta con reducirla.
+                    BlurUtils.downscale(cover, 512)
+                } else {
+                    BlurUtils.blur(cover, radius = 20)
+                }
+            }
+            if (controller?.currentMediaItem?.mediaId != key) return@launch
+            blurCache.put(key, prepared)
+            showBlur(prepared)
+        }
+    }
+
+    /** Carátula incrustada (local) o miniatura remota (YouTube) como bitmap. */
+    private suspend fun coverBitmap(item: MediaItem): Bitmap? {
+        val mediaId = item.mediaId.toLongOrNull()
+        val uri = item.localConfiguration?.uri?.toString()
+        if (mediaId != null && uri != null) {
+            return albumArtLoader.load(mediaId, uri)
+        }
+        val artwork = item.mediaMetadata.artworkUri?.toString() ?: return null
+        val result = Coil.imageLoader(this).execute(
+            ImageRequest.Builder(this)
+                .data(artwork)
+                .allowHardware(false)
+                .build(),
+        )
+        return (result.drawable as? BitmapDrawable)?.bitmap
+    }
+
+    private fun showBlur(bitmap: Bitmap) {
+        binding.npBlurBackground.setImageBitmap(bitmap)
+        binding.npBlurBackground.visibility = View.VISIBLE
+        binding.npScrim.visibility = View.VISIBLE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            binding.npBlurBackground.setRenderEffect(
+                RenderEffect.createBlurEffect(40f, 40f, Shader.TileMode.CLAMP),
+            )
         }
     }
 

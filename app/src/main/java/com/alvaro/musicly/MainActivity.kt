@@ -17,7 +17,7 @@ import android.widget.Toast
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
+import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
@@ -38,6 +38,7 @@ import com.alvaro.musicly.databinding.ActivityMainBinding
 import com.alvaro.musicly.databinding.DialogEditTextBinding
 import com.alvaro.musicly.playback.PlaybackService
 import com.alvaro.musicly.ui.common.MiniPlayerCoverLoader
+import com.alvaro.musicly.ui.playlists.PlaylistActions
 import com.alvaro.musicly.ui.library.GroupAdapter
 import com.alvaro.musicly.ui.library.GroupEntry
 import com.alvaro.musicly.ui.library.GroupSelection
@@ -58,7 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : BaseActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private val viewModel: LibraryViewModel by viewModels()
@@ -660,14 +661,14 @@ class MainActivity : AppCompatActivity() {
         val item = player?.currentMediaItem
         if (player == null || item == null) {
             binding.miniPlayer.root.visibility = View.GONE
-            adapter.setCurrentMediaId(null)
-            cardAdapter.setCurrentMediaId(null)
+            adapter.setNowPlaying(null, false)
+            cardAdapter.setNowPlaying(null, false)
             miniCoverLoader.clear()
             return
         }
         binding.miniPlayer.root.visibility = View.VISIBLE
-        adapter.setCurrentMediaId(item.mediaId.toLongOrNull())
-        cardAdapter.setCurrentMediaId(item.mediaId.toLongOrNull())
+        adapter.setNowPlaying(item.mediaId, player.isPlaying)
+        cardAdapter.setNowPlaying(item.mediaId, player.isPlaying)
         binding.miniPlayer.miniTitle.text = item.mediaMetadata.title
         binding.miniPlayer.miniArtist.text = item.mediaMetadata.artist
         miniCoverLoader.load(item)
@@ -684,8 +685,8 @@ class MainActivity : AppCompatActivity() {
         player.pause()
         player.clearMediaItems()
         binding.miniPlayer.root.visibility = View.GONE
-        adapter.setCurrentMediaId(null)
-        cardAdapter.setCurrentMediaId(null)
+        adapter.setNowPlaying(null, false)
+        cardAdapter.setNowPlaying(null, false)
         miniCoverLoader.clear()
     }
 
@@ -811,6 +812,14 @@ class MainActivity : AppCompatActivity() {
             menuInflater.inflate(R.menu.menu_playlist_item, menu)
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
+                    R.id.action_play_playlist -> {
+                        playPlaylist(summary)
+                        true
+                    }
+                    R.id.action_add_playlist_to_queue -> {
+                        addPlaylistToQueue(summary)
+                        true
+                    }
                     R.id.action_rename -> {
                         showPlaylistEditDialog(summary)
                         true
@@ -824,6 +833,45 @@ class MainActivity : AppCompatActivity() {
             }
             show()
         }
+    }
+
+    private fun playPlaylist(summary: PlaylistSummary) {
+        lifecycleScope.launch {
+            val entries = withContext(Dispatchers.IO) {
+                (application as MusiclyApp).playlistRepository.entriesOf(summary.playlist.id)
+            }
+            val outcome = PlaylistActions.play(
+                controller,
+                entries,
+                (application as MusiclyApp).youTubeRepository,
+            )
+            showPlaylistOutcome(outcome, queued = false)
+        }
+    }
+
+    private fun addPlaylistToQueue(summary: PlaylistSummary) {
+        lifecycleScope.launch {
+            val entries = withContext(Dispatchers.IO) {
+                (application as MusiclyApp).playlistRepository.entriesOf(summary.playlist.id)
+            }
+            val outcome = PlaylistActions.addToQueue(
+                controller,
+                entries,
+                (application as MusiclyApp).youTubeRepository,
+            )
+            showPlaylistOutcome(outcome, queued = true)
+        }
+    }
+
+    private fun showPlaylistOutcome(outcome: PlaylistActions.Outcome, queued: Boolean) {
+        val message = when {
+            outcome.nothing && outcome.skipped > 0 ->
+                getString(R.string.play_all_skipped, outcome.skipped)
+            outcome.nothing -> getString(R.string.empty_playlist_songs)
+            queued -> getString(R.string.playlist_added_to_queue)
+            else -> getString(R.string.playlist_playing)
+        }
+        Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
     }
 
     private fun showPlaylistEditDialog(existing: PlaylistSummary?) {

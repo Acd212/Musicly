@@ -10,7 +10,7 @@ import android.view.View
 import android.widget.Toast
 import coil.Coil
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
+import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
@@ -20,12 +20,14 @@ import com.alvaro.musicly.data.local.BackupManager
 import com.alvaro.musicly.data.local.MusicFolders
 import com.alvaro.musicly.data.local.StorageAccess
 import com.alvaro.musicly.data.metadata.LyricsRepository
+import com.alvaro.musicly.data.update.ApkVerifier
 import com.alvaro.musicly.data.update.UpdateChecker
 import com.alvaro.musicly.data.update.UpdateInfo
 import com.alvaro.musicly.databinding.ActivitySettingsBinding
 import com.alvaro.musicly.databinding.DialogLyricsBinding
 import com.alvaro.musicly.databinding.ItemSettingsFolderBinding
 import com.alvaro.musicly.playback.PlaybackService
+import com.alvaro.musicly.ui.common.ThemeAccent
 import com.alvaro.musicly.util.formatDuration
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +38,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class SettingsActivity : AppCompatActivity() {
+class SettingsActivity : BaseActivity() {
 
     private lateinit var binding: ActivitySettingsBinding
     private val app: MusiclyApp get() = application as MusiclyApp
@@ -45,6 +47,7 @@ class SettingsActivity : AppCompatActivity() {
     private val durationValues = intArrayOf(0, 15, 30, 60, 120, 300)
     private val sizeValuesKb = intArrayOf(0, 100, 250, 500, 1024, 5120)
     private val bitrateValues = intArrayOf(128, 192, 256, 320)
+    private val concurrencyValues = intArrayOf(1, 2, 3, 4)
 
     private val storageAccess by lazy { StorageAccess(this) }
     private var pendingDownloadSd = false
@@ -113,6 +116,12 @@ class SettingsActivity : AppCompatActivity() {
         }
         binding.themeRow.setOnClickListener { showThemeDialog() }
         renderTheme()
+        binding.accentRow.setOnClickListener { showAccentDialog() }
+        renderAccent()
+        binding.blurBackgroundSwitch.isChecked = app.settings.nowPlayingBlurBackground
+        binding.blurBackgroundSwitch.setOnCheckedChangeListener { _, checked ->
+            app.settings.nowPlayingBlurBackground = checked
+        }
         binding.aboutRow.setOnClickListener { showAboutDialog() }
         binding.updateRow.setOnClickListener { checkForUpdates() }
         binding.licensesRow.setOnClickListener { showLicensesDialog() }
@@ -121,6 +130,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.downloadLocationRow.setOnClickListener { showDownloadLocationDialog() }
         binding.downloadFormatRow.setOnClickListener { showDownloadFormatDialog() }
         binding.downloadBitrateRow.setOnClickListener { showDownloadBitrateDialog() }
+        binding.downloadConcurrencyRow.setOnClickListener { showDownloadConcurrencyDialog() }
         binding.downloadWifiSwitch.isChecked = app.settings.downloadWifiOnly
         binding.downloadWifiSwitch.setOnCheckedChangeListener { _, checked ->
             app.settings.downloadWifiOnly = checked
@@ -137,6 +147,17 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         renderAllFilesAccess()
         renderSleepTimer()
+        showRestoreResult()
+    }
+
+    private fun showRestoreResult() {
+        val result = BackupManager.consumeRestoreResult(this) ?: return
+        val message = if (result == "ok") {
+            getString(R.string.backup_restored)
+        } else {
+            getString(R.string.backup_restore_failed, result.removePrefix("error: ").trim())
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     private fun renderSleepTimer() {
@@ -283,6 +304,30 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun renderAccent() {
+        binding.accentValue.text = getString(
+            ThemeAccent.from(app.settings.accentColor).labelRes,
+        )
+    }
+
+    private fun showAccentDialog() {
+        val accents = ThemeAccent.entries
+        val labels = accents.map { getString(it.labelRes) }.toTypedArray()
+        val checked = accents.indexOfFirst { it.key == app.settings.accentColor }
+            .takeIf { it >= 0 } ?: 0
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_accent_title)
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                app.settings.accentColor = accents[which].key
+                renderAccent()
+                dialog.dismiss()
+                // Recrea la pantalla para aplicar el nuevo tema al momento.
+                recreate()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
     private fun appVersionName(): String =
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }
             .getOrNull().orEmpty()
@@ -384,16 +429,26 @@ class SettingsActivity : AppCompatActivity() {
             .create()
         progressDialog.show()
         lifecycleScope.launch {
-            val target = File(cacheDir, "updates/musicly-${info.version}.apk")
+            val target = File(cacheDir, "updates/Musicly-${info.version}.apk")
             runCatching {
-                UpdateChecker().download(info.apkUrl, target) { percent ->
+                UpdateChecker().download(info, target) { percent ->
                     runOnUiThread {
                         progressDialog.setMessage(getString(R.string.update_downloading, percent))
                     }
                 }
-            }.onSuccess {
+            }.onSuccess { apk ->
                 progressDialog.dismiss()
-                installApk(target)
+                ApkVerifier.verify(this@SettingsActivity, apk).fold(
+                    onSuccess = { installApk(apk) },
+                    onFailure = { error ->
+                        apk.delete()
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            getString(R.string.update_error, error.message.orEmpty()),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    },
+                )
             }.onFailure { error ->
                 progressDialog.dismiss()
                 Toast.makeText(
@@ -469,25 +524,42 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun confirmImportBackup(uri: Uri) {
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.backup_confirm_title)
-            .setMessage(R.string.backup_confirm_message)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                lifecycleScope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        BackupManager.stageImport(this@SettingsActivity, uri)
-                    }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                BackupManager.stageImport(this@SettingsActivity, uri)
+            }
+            result.onSuccess { info -> showStagedBackupDialog(info) }
+                .onFailure { error ->
                     Toast.makeText(
                         this@SettingsActivity,
-                        result.fold(
-                            onSuccess = { getString(R.string.backup_import_staged) },
-                            onFailure = { getString(R.string.backup_error, it.message.orEmpty()) },
-                        ),
+                        getString(R.string.backup_error, error.message.orEmpty()),
                         Toast.LENGTH_LONG,
                     ).show()
                 }
+        }
+    }
+
+    private fun showStagedBackupDialog(info: BackupManager.BackupInfo) {
+        val date = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+            .format(Date(info.timestamp))
+        val size = Formatter.formatShortFileSize(this, info.sizeBytes)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.backup_confirm_title)
+            .setMessage(getString(R.string.backup_confirm_details, date, size, info.databaseVersion))
+            .setPositiveButton(R.string.backup_restore) { _, _ ->
+                BackupManager.commitStagedImport(this)
+                Toast.makeText(
+                    this,
+                    R.string.backup_import_staged,
+                    Toast.LENGTH_LONG,
+                ).show()
             }
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNegativeButton(android.R.string.cancel) { _, _ ->
+                BackupManager.discardPendingImport(this)
+            }
+            .setOnCancelListener {
+                BackupManager.discardPendingImport(this)
+            }
             .show()
     }
 
@@ -546,6 +618,27 @@ class SettingsActivity : AppCompatActivity() {
                 getString(R.string.download_format_original)
             }
         binding.downloadBitrateValue.text = "${app.settings.downloadBitrateKbps} kbps"
+        binding.downloadConcurrencyValue.text = getString(
+            R.string.settings_download_concurrency_value,
+            app.settings.downloadConcurrency,
+        )
+    }
+
+    private fun showDownloadConcurrencyDialog() {
+        val current = app.settings.downloadConcurrency
+        val checked = concurrencyValues.indexOf(current).takeIf { it >= 0 } ?: 1
+        val labels = concurrencyValues.map {
+            getString(R.string.settings_download_concurrency_value, it)
+        }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_download_concurrency_title)
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                app.settings.downloadConcurrency = concurrencyValues[which]
+                renderDownloadSettings()
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun showDurationDialog() {

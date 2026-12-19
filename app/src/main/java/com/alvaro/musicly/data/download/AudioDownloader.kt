@@ -24,6 +24,21 @@ class AudioDownloader(
         target: File,
         onProgress: suspend (downloaded: Long, total: Long) -> Unit,
     ): File = withContext(Dispatchers.IO) {
+        downloadOnce(url, target, onProgress, allowRestart = true)
+        target
+    }
+
+    /**
+     * Descarga con reanudación por `Range`. Si el parcial es inválido para el
+     * servidor (416: p. ej. el stream cambió de tamaño entre resoluciones), se
+     * borra y se empieza de cero una sola vez.
+     */
+    private suspend fun downloadOnce(
+        url: String,
+        target: File,
+        onProgress: suspend (downloaded: Long, total: Long) -> Unit,
+        allowRestart: Boolean,
+    ) {
         val existing = if (target.isFile) target.length() else 0L
         val request = okhttp3.Request.Builder()
             .url(url)
@@ -33,7 +48,14 @@ class AudioDownloader(
             .build()
 
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            if (!response.isSuccessful) {
+                if (response.code == 416 && allowRestart && existing > 0) {
+                    target.delete()
+                    downloadOnce(url, target, onProgress, allowRestart = false)
+                    return
+                }
+                throw IOException("HTTP ${response.code}")
+            }
             val body = response.body ?: throw IOException("Respuesta vacía")
             // 206 = el servidor acepta reanudar; con 200 se empieza de cero.
             val resuming = existing > 0 && response.code == 206
@@ -57,6 +79,5 @@ class AudioDownloader(
                 }
             }
         }
-        target
     }
 }

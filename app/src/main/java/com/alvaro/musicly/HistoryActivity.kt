@@ -4,7 +4,7 @@ import android.content.ComponentName
 import android.os.Bundle
 import android.view.View
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
+import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -23,7 +23,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.launch
 
 /** Historial completo de reproducciones: contador, última fecha, vaciado y reproducción. */
-class HistoryActivity : AppCompatActivity() {
+class HistoryActivity : BaseActivity() {
 
     private lateinit var binding: ActivityHistoryBinding
     private val viewModel: HistoryViewModel by viewModels()

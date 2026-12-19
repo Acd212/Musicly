@@ -3,6 +3,7 @@ package com.alvaro.musicly.data.download
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -56,9 +57,37 @@ interface DownloadDao {
     @Query("UPDATE downloads SET status = 'CANCELLED' WHERE id = :id AND status = 'PENDING'")
     suspend fun cancelPending(id: Long)
 
+    @Query("UPDATE downloads SET status = 'PAUSED' WHERE id = :id AND status = 'PENDING'")
+    suspend fun pausePending(id: Long)
+
     @Query("UPDATE downloads SET status = 'PAUSED' WHERE status = 'PENDING'")
     suspend fun pausePending()
 
     @Query("UPDATE downloads SET status = 'PENDING', error = NULL WHERE status = 'PAUSED'")
     suspend fun resumePaused()
+
+    /** Reclama un pendiente de forma atómica: solo un worker puede pasar de PENDING a DOWNLOADING. */
+    @Query("UPDATE downloads SET status = 'DOWNLOADING' WHERE id = :id AND status = 'PENDING'")
+    suspend fun markDownloading(id: Long): Int
+
+    @Transaction
+    suspend fun claimNextPending(): DownloadItem? {
+        val item = nextPending() ?: return null
+        return if (markDownloading(item.id) > 0) {
+            item.copy(status = DownloadStatus.DOWNLOADING)
+        } else {
+            null
+        }
+    }
+
+    /** Elemento en cola (incluida pausa) para no duplicar descargas del mismo vídeo. */
+    @Query(
+        """
+        SELECT * FROM downloads
+        WHERE videoId = :videoId
+          AND status IN ('PENDING', 'DOWNLOADING', 'CONVERTING', 'TAGGING', 'PAUSED')
+        LIMIT 1
+        """,
+    )
+    suspend fun findQueuedByVideoId(videoId: String): DownloadItem?
 }

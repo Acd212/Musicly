@@ -11,7 +11,7 @@ import android.widget.CheckBox
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
+import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -28,7 +28,7 @@ import com.alvaro.musicly.ui.tags.SearchMetadataViewModel
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 
-class SearchMetadataActivity : AppCompatActivity() {
+class SearchMetadataActivity : BaseActivity() {
 
     companion object {
         const val EXTRA_SONG_ID = "song_id"

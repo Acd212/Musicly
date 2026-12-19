@@ -8,11 +8,13 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -22,6 +24,7 @@ import androidx.media3.session.MediaSessionService
 import com.alvaro.musicly.R
 import com.alvaro.musicly.data.youtube.YouTubeHttp
 
+@androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
@@ -56,6 +59,23 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /**
+     * El servicio sigue exportado para controles del sistema, Bluetooth y
+     * Android Auto, pero solo esos controladores pueden conectarse.
+     */
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult =
+            if (isTrustedController(controller.packageName)) {
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+            } else {
+                Log.w(TAG, "Controlador rechazado: ${controller.packageName}")
+                MediaSession.ConnectionResult.reject()
+            }
+    }
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -87,10 +107,18 @@ class PlaybackService : MediaSessionService() {
 
         registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
 
-        mediaSession = MediaSession.Builder(this, player).build()
+        mediaSession = MediaSession.Builder(this, player)
+            .setCallback(sessionCallback)
+            .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+        mediaSession?.takeIf { isTrustedController(controllerInfo.packageName) }
+
+    private fun isTrustedController(packageName: String?): Boolean {
+        val name = packageName ?: return false
+        return name == this.packageName || name in TRUSTED_CONTROLLERS
+    }
 
     // --- Efectos de sonido ---------------------------------------------------
 
@@ -138,6 +166,16 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        private const val TAG = "MusiclySession"
+
+        /** Controladores del sistema que deben seguir funcionando. */
+        private val TRUSTED_CONTROLLERS = setOf(
+            "com.android.systemui",
+            "com.android.bluetooth",
+            "com.google.android.projection.gearhead",
+            "com.google.android.googlequicksearchbox",
+        )
+
         @Volatile
         var instance: PlaybackService? = null
             private set

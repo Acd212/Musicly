@@ -1,42 +1,75 @@
 package com.alvaro.musicly
 
-import android.content.ComponentName
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.View
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.alvaro.musicly.databinding.ActivityQueueBinding
 import com.alvaro.musicly.databinding.DialogEditTextBinding
+import com.alvaro.musicly.data.local.PlaylistAppend
+import com.alvaro.musicly.data.local.PlaylistSummary
 import com.alvaro.musicly.data.local.PlaylistYouTubeItem
-import com.alvaro.musicly.playback.PlaybackService
+import com.alvaro.musicly.data.youtube.YouTubeVideo
+import com.alvaro.musicly.ui.common.BaseActivity
+import com.alvaro.musicly.ui.common.MiniPlayerController
+import com.alvaro.musicly.ui.downloads.DownloadRequestDialog
 import com.alvaro.musicly.ui.queue.QueueAdapter
 import com.alvaro.musicly.ui.queue.QueueEntry
 import com.alvaro.musicly.ui.queue.QueueViewModel
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
-import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.launch
 
-class QueueActivity : AppCompatActivity() {
+class QueueActivity : BaseActivity() {
 
     private lateinit var binding: ActivityQueueBinding
     private val viewModel: QueueViewModel by viewModels()
     private lateinit var adapter: QueueAdapter
+    private lateinit var miniPlayer: MiniPlayerController
 
-    private var controllerFuture: ListenableFuture<MediaController>? = null
-    private var controller: MediaController? = null
+    private val controller: MediaController? get() = miniPlayer.controller
+    private val app get() = application as MusiclyApp
+    private val downloadRepository get() = app.downloadRepository
+    private val appSettings get() = app.settings
+
+    private var currentEntries: List<QueueEntry> = emptyList()
+    private var pendingBatch: List<YouTubeVideo> = emptyList()
+    private var pendingSingle: QueueEntry? = null
+
+    private val writePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val single = pendingSingle
+            val batch = pendingBatch
+            pendingSingle = null
+            pendingBatch = emptyList()
+            if (!granted) {
+                Snackbar.make(
+                    binding.root,
+                    R.string.download_needs_write_permission,
+                    Snackbar.LENGTH_LONG,
+                ).show()
+                return@registerForActivityResult
+            }
+            single?.let(::showDownloadFor)
+            if (batch.isNotEmpty()) showBatchDialog(batch)
+        }
 
     private val playerListener = object : Player.Listener {
         override fun onTimelineChanged(timeline: Timeline, reason: Int) = refreshQueue()
         override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) =
             refreshQueue()
+        override fun onIsPlayingChanged(isPlaying: Boolean) = refreshIndicator()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,6 +81,10 @@ class QueueActivity : AppCompatActivity() {
         binding.toolbar.inflateMenu(R.menu.menu_queue)
         binding.toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                R.id.action_download_youtube -> {
+                    downloadYouTubeQueue()
+                    true
+                }
                 R.id.action_save_queue -> {
                     showSaveDialog()
                     true
@@ -59,6 +96,7 @@ class QueueActivity : AppCompatActivity() {
                 else -> false
             }
         }
+        binding.toolbar.menu.findItem(R.id.action_download_youtube)?.isVisible = false
 
         lateinit var touchHelper: ItemTouchHelper
         adapter = QueueAdapter(
@@ -67,29 +105,22 @@ class QueueActivity : AppCompatActivity() {
                 refreshQueue()
             },
             onStartDrag = { holder -> touchHelper.startDrag(holder) },
+            onDownload = ::onQueueDownload,
         )
         binding.queueList.layoutManager = LinearLayoutManager(this)
         binding.queueList.adapter = adapter
         touchHelper = attachDragAndDrop()
 
-        connectController()
+        miniPlayer = MiniPlayerController(this, binding.miniPlayer) { connected ->
+            connected.addListener(playerListener)
+            refreshQueue()
+        }
+        miniPlayer.connect()
     }
 
     override fun onDestroy() {
-        controller?.removeListener(playerListener)
-        controllerFuture?.let { MediaController.releaseFuture(it) }
-        controller = null
-        controllerFuture = null
+        miniPlayer.release()
         super.onDestroy()
-    }
-
-    private fun connectController() {
-        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        controllerFuture = MediaController.Builder(this, token).buildAsync()
-        controllerFuture?.addListener({
-            controller = controllerFuture?.get()?.also { it.addListener(playerListener) }
-            refreshQueue()
-        }, ContextCompat.getMainExecutor(this))
     }
 
     private fun attachDragAndDrop(): ItemTouchHelper {
@@ -121,15 +152,120 @@ class QueueActivity : AppCompatActivity() {
         val player = controller ?: return
         val entries = (0 until player.mediaItemCount).map { index ->
             val item = player.getMediaItemAt(index)
+            val mediaKey = item.mediaId
+            val isYouTube = mediaKey.startsWith("yt:")
             QueueEntry(
                 index = index,
-                mediaId = item.mediaId.toLongOrNull() ?: 0L,
+                mediaKey = mediaKey,
+                mediaId = mediaKey.toLongOrNull(),
+                isYouTube = isYouTube,
+                videoId = if (isYouTube) mediaKey.removePrefix("yt:") else null,
                 title = item.mediaMetadata.title?.toString().orEmpty(),
                 artist = item.mediaMetadata.artist?.toString().orEmpty(),
+                thumbnailUrl = item.mediaMetadata.artworkUri?.toString(),
+                durationSeconds = (item.mediaMetadata.durationMs ?: 0L) / 1000,
             )
         }
         adapter.submit(entries)
+        adapter.setNowPlaying(player.currentMediaItem?.mediaId, player.isPlaying)
         binding.emptyQueue.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+        currentEntries = entries
+        binding.toolbar.menu.findItem(R.id.action_download_youtube)?.isVisible =
+            entries.any { it.isYouTube }
+    }
+
+    private fun needsWritePermission(): Boolean =
+        Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) != PackageManager.PERMISSION_GRANTED
+
+    private fun onQueueDownload(entry: QueueEntry) {
+        if (needsWritePermission()) {
+            pendingSingle = entry
+            writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        showDownloadFor(entry)
+    }
+
+    private fun showDownloadFor(entry: QueueEntry) {
+        val video = entry.toYouTubeVideo() ?: return
+        DownloadRequestDialog.show(this, entry.title, appSettings) { format, bitrate ->
+            lifecycleScope.launch {
+                runCatching { downloadRepository.enqueue(video, format, bitrate) }
+                    .onSuccess {
+                        Snackbar.make(
+                            binding.root,
+                            R.string.download_enqueued,
+                            Snackbar.LENGTH_SHORT,
+                        ).show()
+                    }
+                    .onFailure { error ->
+                        Snackbar.make(
+                            binding.root,
+                            getString(
+                                R.string.download_prepare_error,
+                                error.message ?: error.javaClass.simpleName,
+                            ),
+                            Snackbar.LENGTH_LONG,
+                        ).show()
+                    }
+            }
+        }
+    }
+
+    private fun downloadYouTubeQueue() {
+        val videos = currentEntries
+            .filter { it.isYouTube }
+            .mapNotNull { it.toYouTubeVideo() }
+        if (videos.isEmpty()) {
+            Snackbar.make(binding.root, R.string.download_batch_empty, Snackbar.LENGTH_SHORT).show()
+            return
+        }
+        if (needsWritePermission()) {
+            pendingBatch = videos
+            writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        showBatchDialog(videos)
+    }
+
+    private fun showBatchDialog(videos: List<YouTubeVideo>) {
+        DownloadRequestDialog.show(
+            this,
+            getString(R.string.download_youtube_queue_count, videos.size),
+            appSettings,
+        ) { format, bitrate ->
+            lifecycleScope.launch {
+                val added = runCatching {
+                    downloadRepository.enqueueAll(videos, format, bitrate)
+                }.getOrDefault(0)
+                Snackbar.make(
+                    binding.root,
+                    getString(R.string.download_batch_added, added),
+                    Snackbar.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    private fun QueueEntry.toYouTubeVideo(): YouTubeVideo? {
+        val id = videoId ?: return null
+        return YouTubeVideo(
+            videoId = id,
+            url = "https://www.youtube.com/watch?v=$id",
+            title = title,
+            uploader = artist,
+            durationSeconds = durationSeconds,
+            thumbnailUrl = thumbnailUrl,
+        )
+    }
+
+    private fun refreshIndicator() {
+        val player = controller ?: return
+        adapter.setNowPlaying(player.currentMediaItem?.mediaId, player.isPlaying)
     }
 
     private fun confirmClearQueue() {
@@ -155,33 +291,81 @@ class QueueActivity : AppCompatActivity() {
             Snackbar.make(binding.root, R.string.queue_empty, Snackbar.LENGTH_SHORT).show()
             return
         }
+        val entries = queueAppendEntries(player)
+        if (entries.isEmpty()) {
+            Snackbar.make(binding.root, R.string.queue_empty, Snackbar.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch {
+            val playlists = viewModel.playlistsOnce()
+            if (playlists.isEmpty()) {
+                showNewPlaylistDialog(entries)
+            } else {
+                showPlaylistChooser(entries, playlists)
+            }
+        }
+    }
+
+    private fun showPlaylistChooser(
+        entries: List<PlaylistAppend>,
+        playlists: List<PlaylistSummary>,
+    ) {
+        val names = playlists.map { it.playlist.name }.toTypedArray()
+        val options = names + getString(R.string.new_playlist_action)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.save_queue_as_playlist)
+            .setItems(options) { _, which ->
+                if (which == names.size) {
+                    showNewPlaylistDialog(entries)
+                } else {
+                    val target = playlists[which]
+                    viewModel.saveToPlaylist(target.playlist.id, entries)
+                    Snackbar.make(
+                        binding.root,
+                        getString(R.string.playlist_saved_in, target.playlist.name),
+                        Snackbar.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showNewPlaylistDialog(entries: List<PlaylistAppend>) {
         val dialogBinding = DialogEditTextBinding.inflate(layoutInflater)
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.save_queue_as_playlist)
             .setView(dialogBinding.root)
             .setPositiveButton(R.string.save) { _, _ ->
                 val name = dialogBinding.editText.text?.toString().orEmpty()
-                val ids = (0 until player.mediaItemCount).mapNotNull { index ->
-                    player.getMediaItemAt(index).mediaId.toLongOrNull()
-                }
-                val youTubeItems = (0 until player.mediaItemCount).mapNotNull { index ->
-                    val mediaItem = player.getMediaItemAt(index)
-                    if (!mediaItem.mediaId.startsWith("yt:")) return@mapNotNull null
-                    val metadata = mediaItem.mediaMetadata
-                    PlaylistYouTubeItem(
-                        playlistId = 0,
-                        videoId = mediaItem.mediaId.removePrefix("yt:"),
-                        title = metadata.title?.toString().orEmpty(),
-                        uploader = metadata.artist?.toString().orEmpty(),
-                        thumbnailUrl = metadata.artworkUri?.toString(),
-                        durationSeconds = (metadata.durationMs ?: 0L) / 1000,
-                        position = 0,
-                    )
-                }
-                viewModel.saveAsPlaylist(name, ids, youTubeItems)
+                if (name.isBlank()) return@setPositiveButton
+                viewModel.createAndSave(name, entries)
                 Snackbar.make(binding.root, R.string.playlist_saved, Snackbar.LENGTH_SHORT).show()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
+
+    /** Convierte la cola en entradas de lista en su orden actual. */
+    private fun queueAppendEntries(player: MediaController): List<PlaylistAppend> =
+        (0 until player.mediaItemCount).mapNotNull { index ->
+            val item = player.getMediaItemAt(index)
+            val key = item.mediaId
+            if (key.startsWith("yt:")) {
+                val metadata = item.mediaMetadata
+                PlaylistAppend.YouTube(
+                    PlaylistYouTubeItem(
+                        playlistId = 0,
+                        videoId = key.removePrefix("yt:"),
+                        title = metadata.title?.toString().orEmpty(),
+                        uploader = metadata.artist?.toString().orEmpty(),
+                        thumbnailUrl = metadata.artworkUri?.toString(),
+                        durationSeconds = (metadata.durationMs ?: 0L) / 1000,
+                        position = 0,
+                    ),
+                )
+            } else {
+                key.toLongOrNull()?.let(PlaylistAppend::Song)
+            }
+        }
 }

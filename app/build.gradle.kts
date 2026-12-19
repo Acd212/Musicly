@@ -18,6 +18,9 @@ val keystoreProperties = Properties().apply {
 // y la usa scripts/actualizar-newpipe).
 val newPipeVersion = "v0.27.1"
 
+// Versión de la app: única fuente para versionName y nombre del APK.
+val appVersionName = "2.0"
+
 android {
     namespace = "com.alvaro.musicly"
     compileSdk = 36
@@ -27,8 +30,8 @@ android {
         applicationId = "com.alvaro.musicly"
         minSdk = 24
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.2"
+        versionCode = 3
+        versionName = appVersionName
 
         resValue("string", "newpipe_version", newPipeVersion)
 
@@ -82,6 +85,16 @@ android {
     buildFeatures {
         viewBinding = true
     }
+
+    // Nombre del APK con la versión: Musicly-2.0.apk / Musicly-2.0-debug.apk.
+    // AGP 8.13 aún no expone outputFileName en la API nueva, así que se usa la legacy.
+    applicationVariants.all {
+        val suffix = if (buildType.name == "release") "" else "-${buildType.name}"
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
+                "Musicly-$appVersionName$suffix.apk"
+        }
+    }
 }
 
 kotlin {
@@ -117,6 +130,8 @@ dependencies {
     // YouTube (F3): NewPipe Extractor + desugaring para minSdk 24.
     implementation("com.github.teamnewpipe:NewPipeExtractor:$newPipeVersion")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+
+    testImplementation("junit:junit:4.13.2")
 }
 
 ksp {

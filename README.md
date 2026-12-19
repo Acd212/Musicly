@@ -11,6 +11,14 @@ Reproductor de música local para Android con búsqueda y descarga de audio de Y
 
 No se publica en Play Store; se distribuye como APK firmado por sideload.
 
+### Permisos
+
+La app usa `MANAGE_EXTERNAL_STORAGE` para editar etiquetas y carátulas por ruta
+directa y gestionar la música en cualquier carpeta o microSD. Es un permiso
+amplio, aceptado conscientemente al ser una app personal distribuida por
+sideload. `REQUEST_INSTALL_PACKAGES` se usa solo para el actualizador interno,
+que verifica firma, paquete y versión del APK antes de instalarlo.
+
 ## Requisitos para compilar
 
 - JDK 21 (no usar versiones más nuevas para Android).
@@ -29,7 +37,8 @@ scripts/compilar assembleDebug
 scripts/compilar assembleRelease
 ```
 
-El APK queda en `APK/` y la salida intermedia en `Cache/` (regenerable).
+El APK queda en `APK/` con la versión en el nombre (`Musicly-2.0.apk` en release,
+`Musicly-2.0-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
 
 ## Licencia
 

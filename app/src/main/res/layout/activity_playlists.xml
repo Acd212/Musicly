@@ -74,4 +74,10 @@
             android:text="@string/new_playlist"
             app:icon="@drawable/ic_add" />
     </FrameLayout>
+
+    <include
+        android:id="@+id/miniPlayer"
+        layout="@layout/view_mini_player"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
 </LinearLayout>

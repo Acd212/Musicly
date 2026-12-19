@@ -8,20 +8,36 @@ import com.alvaro.musicly.databinding.ItemQueueBinding
 
 data class QueueEntry(
     val index: Int,
-    val mediaId: Long,
+    val mediaKey: String,
+    val mediaId: Long?,
+    val isYouTube: Boolean,
+    val videoId: String?,
     val title: String,
     val artist: String,
+    val thumbnailUrl: String?,
+    val durationSeconds: Long,
 )
 
 class QueueAdapter(
     private val onRemove: (Int) -> Unit,
     private val onStartDrag: (RecyclerView.ViewHolder) -> Unit,
+    private val onDownload: (QueueEntry) -> Unit,
 ) : RecyclerView.Adapter<QueueAdapter.QueueViewHolder>() {
 
     private var items: List<QueueEntry> = emptyList()
+    private var currentMediaKey: String? = null
+    private var isPlaying: Boolean = false
 
     fun submit(newItems: List<QueueEntry>) {
         items = newItems
+        notifyDataSetChanged()
+    }
+
+    /** Marca el elemento que está sonando y si está en reproducción o en pausa. */
+    fun setNowPlaying(mediaKey: String?, isPlaying: Boolean) {
+        if (currentMediaKey == mediaKey && this.isPlaying == isPlaying) return
+        currentMediaKey = mediaKey
+        this.isPlaying = isPlaying
         notifyDataSetChanged()
     }
 
@@ -49,8 +65,29 @@ class QueueAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
 
         fun bind(entry: QueueEntry) {
+            val context = binding.root.context
+            val isCurrent = entry.mediaKey == currentMediaKey
+            binding.queueCurrent.visibility =
+                if (isCurrent) android.view.View.VISIBLE else android.view.View.GONE
+            if (isCurrent) {
+                binding.queueCurrent.setImageResource(
+                    if (isPlaying) com.alvaro.musicly.R.drawable.ic_equalizer
+                    else com.alvaro.musicly.R.drawable.ic_play,
+                )
+                binding.queueCurrent.contentDescription = context.getString(
+                    if (isPlaying) com.alvaro.musicly.R.string.playing
+                    else com.alvaro.musicly.R.string.paused,
+                )
+            } else {
+                binding.queueCurrent.contentDescription = null
+            }
             binding.queueTitle.text = entry.title
             binding.queueArtist.text = entry.artist
+            binding.queueDownload.visibility =
+                if (entry.isYouTube) android.view.View.VISIBLE else android.view.View.GONE
+            binding.queueDownload.contentDescription =
+                context.getString(com.alvaro.musicly.R.string.download)
+            binding.queueDownload.setOnClickListener { onDownload(entry) }
             binding.queueRemove.contentDescription =
                 binding.root.context.getString(com.alvaro.musicly.R.string.remove_from_queue)
             binding.queueRemove.setOnClickListener { onRemove(entry.index) }

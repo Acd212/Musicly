@@ -3,7 +3,7 @@ package com.alvaro.musicly
 import android.os.Bundle
 import android.view.View
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
+import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -14,7 +14,7 @@ import com.alvaro.musicly.ui.downloads.DownloadAdapter
 import com.alvaro.musicly.ui.downloads.DownloadsViewModel
 import kotlinx.coroutines.launch
 
-class DownloadsActivity : AppCompatActivity() {
+class DownloadsActivity : BaseActivity() {
 
     private lateinit var binding: ActivityDownloadsBinding
     private val viewModel: DownloadsViewModel by viewModels()
@@ -45,7 +45,7 @@ class DownloadsActivity : AppCompatActivity() {
             }
         }
 
-        adapter = DownloadAdapter(::onAction)
+        adapter = DownloadAdapter(::onAction, ::onPause)
         binding.downloadList.adapter = adapter
 
         lifecycleScope.launch {
@@ -57,6 +57,10 @@ class DownloadsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun onPause(item: DownloadItem) {
+        viewModel.pause(item.id)
     }
 
     private fun onAction(item: DownloadItem) {

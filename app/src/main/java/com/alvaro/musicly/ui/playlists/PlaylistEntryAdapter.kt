@@ -20,12 +20,27 @@ class PlaylistEntryAdapter(
 ) : RecyclerView.Adapter<PlaylistEntryAdapter.ViewHolder>() {
 
     private val items = mutableListOf<PlaylistEntry>()
+    private var currentMediaKey: String? = null
+    private var isPlaying: Boolean = false
 
     fun submit(newItems: List<PlaylistEntry>) {
         if (items == newItems) return
         items.clear()
         items.addAll(newItems)
         notifyDataSetChanged()
+    }
+
+    /** Marca la entrada actual. Local: id; YouTube: `yt:<videoId>`. */
+    fun setNowPlaying(mediaKey: String?, isPlaying: Boolean) {
+        if (currentMediaKey == mediaKey && this.isPlaying == isPlaying) return
+        currentMediaKey = mediaKey
+        this.isPlaying = isPlaying
+        notifyDataSetChanged()
+    }
+
+    private fun mediaKey(entry: PlaylistEntry): String = when (entry) {
+        is PlaylistEntry.Local -> entry.song.mediaId.toString()
+        is PlaylistEntry.YouTube -> "yt:${entry.item.videoId}"
     }
 
     fun move(from: Int, to: Int): Boolean {
@@ -61,6 +76,18 @@ class PlaylistEntryAdapter(
 
         fun bind(entry: PlaylistEntry) {
             val context = binding.root.context
+            val isCurrent = mediaKey(entry) == currentMediaKey
+            binding.songCurrent.visibility = if (isCurrent) android.view.View.VISIBLE else android.view.View.GONE
+            if (isCurrent) {
+                binding.songCurrent.setImageResource(
+                    if (isPlaying) R.drawable.ic_equalizer else R.drawable.ic_play,
+                )
+                binding.songCurrent.contentDescription = context.getString(
+                    if (isPlaying) R.string.playing else R.string.paused,
+                )
+            } else {
+                binding.songCurrent.contentDescription = null
+            }
             when (entry) {
                 is PlaylistEntry.Local -> {
                     val song = entry.song

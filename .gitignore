@@ -30,3 +30,6 @@ docs/
 .idea/
 *.iml
 .DS_Store
+
+# --- Planes internos de desarrollo ---
+actualizacion v2.md

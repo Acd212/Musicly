@@ -12,7 +12,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
+import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.core.widget.doAfterTextChanged
@@ -25,19 +25,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.alvaro.musicly.data.download.DownloadFormat
-import com.alvaro.musicly.data.local.AppSettings
 import com.alvaro.musicly.data.metadata.AlbumArtLoader
 import com.alvaro.musicly.data.youtube.YouTubeAudio
 import com.alvaro.musicly.data.youtube.YouTubeVideo
 import com.alvaro.musicly.databinding.ActivityYoutubeBinding
-import com.alvaro.musicly.databinding.DialogDownloadBinding
+import com.alvaro.musicly.ui.downloads.DownloadRequestDialog
 import com.alvaro.musicly.playback.PlaybackService
 import com.alvaro.musicly.ui.common.MiniPlayerCoverLoader
 import com.alvaro.musicly.ui.youtube.YouTubeAdapter
 import com.alvaro.musicly.ui.youtube.YouTubeUiState
 import com.alvaro.musicly.ui.youtube.YouTubeViewModel
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
@@ -47,7 +44,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
-class YouTubeActivity : AppCompatActivity() {
+class YouTubeActivity : BaseActivity() {
 
     private lateinit var binding: ActivityYoutubeBinding
     private val viewModel: YouTubeViewModel by viewModels()
@@ -390,67 +387,27 @@ class YouTubeActivity : AppCompatActivity() {
     }
 
     private fun showDownloadDialog(video: YouTubeVideo) {
-        val dialogBinding = DialogDownloadBinding.inflate(layoutInflater)
-        dialogBinding.downloadTitle.text = video.title
-        dialogBinding.formatMp3.isChecked = settings.downloadFormat == AppSettings.FORMAT_MP3
-        dialogBinding.formatOriginal.isChecked = settings.downloadFormat != AppSettings.FORMAT_MP3
-        val bitrateValues = intArrayOf(128, 192, 256, 320)
-        val bitrateLabels = bitrateValues.map { getString(R.string.download_bitrate_option, it) }
-        dialogBinding.bitrateDropdown.setAdapter(
-            android.widget.ArrayAdapter(
-                this,
-                android.R.layout.simple_list_item_1,
-                bitrateLabels,
-            ),
-        )
-        val currentBitrate = bitrateValues
-            .indexOf(settings.downloadBitrateKbps).takeIf { it >= 0 } ?: 1
-        dialogBinding.bitrateDropdown.setText(bitrateLabels[currentBitrate], false)
-        updateBitrateEnabled(dialogBinding)
-        dialogBinding.formatGroup.setOnCheckedChangeListener { _, _ ->
-            updateBitrateEnabled(dialogBinding)
-        }
-
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.download_dialog_title)
-            .setView(dialogBinding.root)
-            .setPositiveButton(R.string.download) { _, _ ->
-                val format = if (dialogBinding.formatMp3.isChecked) {
-                    DownloadFormat.MP3
-                } else {
-                    DownloadFormat.ORIGINAL
-                }
-                val bitrate = bitrateValues
-                    .getOrNull(bitrateLabels.indexOf(dialogBinding.bitrateDropdown.text.toString()))
-                    ?: 192
-                lifecycleScope.launch {
-                    try {
-                        downloadRepository.enqueue(video, format, bitrate)
-                        Snackbar.make(
-                            binding.root,
-                            R.string.download_enqueued,
-                            Snackbar.LENGTH_SHORT,
-                        ).show()
-                    } catch (e: Exception) {
-                        Snackbar.make(
-                            binding.root,
-                            getString(
-                                R.string.download_prepare_error,
-                                e.message ?: e.javaClass.simpleName,
-                            ),
-                            Snackbar.LENGTH_LONG,
-                        ).show()
-                    }
+        DownloadRequestDialog.show(this, video.title, settings) { format, bitrate ->
+            lifecycleScope.launch {
+                try {
+                    downloadRepository.enqueue(video, format, bitrate)
+                    Snackbar.make(
+                        binding.root,
+                        R.string.download_enqueued,
+                        Snackbar.LENGTH_SHORT,
+                    ).show()
+                } catch (e: Exception) {
+                    Snackbar.make(
+                        binding.root,
+                        getString(
+                            R.string.download_prepare_error,
+                            e.message ?: e.javaClass.simpleName,
+                        ),
+                        Snackbar.LENGTH_LONG,
+                    ).show()
                 }
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    private fun updateBitrateEnabled(dialogBinding: DialogDownloadBinding) {
-        val enabled = dialogBinding.formatMp3.isChecked
-        dialogBinding.bitrateLayout.isEnabled = enabled
-        dialogBinding.bitrateLayout.alpha = if (enabled) 1f else 0.4f
+        }
     }
 
     private fun toMediaItem(video: YouTubeVideo, audio: YouTubeAudio): MediaItem {

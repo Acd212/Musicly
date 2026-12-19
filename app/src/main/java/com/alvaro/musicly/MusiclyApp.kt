@@ -1,6 +1,8 @@
 package com.alvaro.musicly
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import com.alvaro.musicly.data.download.DownloadRepository
 import com.alvaro.musicly.data.local.AppSettings
 import com.alvaro.musicly.data.local.BackupManager
@@ -9,14 +11,21 @@ import com.alvaro.musicly.data.local.MusiclyDatabase
 import com.alvaro.musicly.data.local.PlaylistRepository
 import com.alvaro.musicly.data.metadata.AutoMetadataResolver
 import com.alvaro.musicly.data.metadata.MetadataRepository
+import com.alvaro.musicly.data.network.SafeUrls
 import com.alvaro.musicly.data.youtube.YouTubeRepository
+import okhttp3.OkHttpClient
 
-class MusiclyApp : Application() {
+class MusiclyApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
         // Restauración pendiente: debe aplicarse antes de que Room abra la BD.
-        BackupManager.applyPendingImport(this)
+        // Si Room no consigue abrir la copia restaurada, se recupera la anterior.
+        if (BackupManager.applyPendingImport(this)) {
+            runCatching { database.openHelper.writableDatabase }
+                .onSuccess { BackupManager.confirmPendingImport(this) }
+                .onFailure { BackupManager.rollbackPendingImport(this, it) }
+        }
         androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
             when (settings.themeMode) {
                 AppSettings.THEME_LIGHT -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
@@ -25,6 +34,15 @@ class MusiclyApp : Application() {
             },
         )
     }
+
+    /** Coil comparte la validación de URLs: solo HTTPS público y hosts conocidos. */
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient {
+            OkHttpClient.Builder()
+                .addNetworkInterceptor(SafeUrls.validatingInterceptor(SafeUrls.COVER_HOSTS))
+                .build()
+        }
+        .build()
 
     val database: MusiclyDatabase by lazy { MusiclyDatabase.getInstance(this) }
 

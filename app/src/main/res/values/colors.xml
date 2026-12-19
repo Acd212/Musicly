@@ -30,4 +30,84 @@
 
     <color name="ic_launcher_background">#1E1B4B</color>
     <color name="color_splash_background">#0F0F23</color>
+    <color name="np_scrim">#66000000</color>
+
+    <!-- Acentos de color (tema claro). Mismos nombres en values-night. -->
+    <color name="accent_violet_primary">#6D28D9</color>
+    <color name="accent_violet_on_primary">#FFFFFF</color>
+    <color name="accent_violet_primary_container">#EDE9FE</color>
+    <color name="accent_violet_on_primary_container">#2E1065</color>
+    <color name="accent_violet_secondary">#4338CA</color>
+    <color name="accent_violet_on_secondary">#FFFFFF</color>
+    <color name="accent_violet_secondary_container">#E0E7FF</color>
+    <color name="accent_violet_on_secondary_container">#1E1B4B</color>
+    <color name="accent_violet_tertiary">#15803D</color>
+    <color name="accent_violet_on_tertiary">#FFFFFF</color>
+    <color name="accent_violet_tertiary_container">#DCFCE7</color>
+    <color name="accent_violet_on_tertiary_container">#052E16</color>
+
+    <color name="accent_blue_primary">#1D4ED8</color>
+    <color name="accent_blue_on_primary">#FFFFFF</color>
+    <color name="accent_blue_primary_container">#DBEAFE</color>
+    <color name="accent_blue_on_primary_container">#172554</color>
+    <color name="accent_blue_secondary">#0369A1</color>
+    <color name="accent_blue_on_secondary">#FFFFFF</color>
+    <color name="accent_blue_secondary_container">#E0F2FE</color>
+    <color name="accent_blue_on_secondary_container">#082F49</color>
+    <color name="accent_blue_tertiary">#0F766E</color>
+    <color name="accent_blue_on_tertiary">#FFFFFF</color>
+    <color name="accent_blue_tertiary_container">#CCFBF1</color>
+    <color name="accent_blue_on_tertiary_container">#042F2E</color>
+
+    <color name="accent_green_primary">#15803D</color>
+    <color name="accent_green_on_primary">#FFFFFF</color>
+    <color name="accent_green_primary_container">#DCFCE7</color>
+    <color name="accent_green_on_primary_container">#052E16</color>
+    <color name="accent_green_secondary">#4D7C0F</color>
+    <color name="accent_green_on_secondary">#FFFFFF</color>
+    <color name="accent_green_secondary_container">#ECFCCB</color>
+    <color name="accent_green_on_secondary_container">#1A2E05</color>
+    <color name="accent_green_tertiary">#0F766E</color>
+    <color name="accent_green_on_tertiary">#FFFFFF</color>
+    <color name="accent_green_tertiary_container">#CCFBF1</color>
+    <color name="accent_green_on_tertiary_container">#042F2E</color>
+
+    <color name="accent_amber_primary">#B45309</color>
+    <color name="accent_amber_on_primary">#FFFFFF</color>
+    <color name="accent_amber_primary_container">#FEF3C7</color>
+    <color name="accent_amber_on_primary_container">#451A03</color>
+    <color name="accent_amber_secondary">#92400E</color>
+    <color name="accent_amber_on_secondary">#FFFFFF</color>
+    <color name="accent_amber_secondary_container">#FDE68A</color>
+    <color name="accent_amber_on_secondary_container">#451A03</color>
+    <color name="accent_amber_tertiary">#7C2D12</color>
+    <color name="accent_amber_on_tertiary">#FFFFFF</color>
+    <color name="accent_amber_tertiary_container">#FFEDD5</color>
+    <color name="accent_amber_on_tertiary_container">#431407</color>
+
+    <color name="accent_pink_primary">#BE185D</color>
+    <color name="accent_pink_on_primary">#FFFFFF</color>
+    <color name="accent_pink_primary_container">#FCE7F3</color>
+    <color name="accent_pink_on_primary_container">#500724</color>
+    <color name="accent_pink_secondary">#9D174D</color>
+    <color name="accent_pink_on_secondary">#FFFFFF</color>
+    <color name="accent_pink_secondary_container">#FBCFE8</color>
+    <color name="accent_pink_on_secondary_container">#500724</color>
+    <color name="accent_pink_tertiary">#7E22CE</color>
+    <color name="accent_pink_on_tertiary">#FFFFFF</color>
+    <color name="accent_pink_tertiary_container">#F3E8FF</color>
+    <color name="accent_pink_on_tertiary_container">#3B0764</color>
+
+    <color name="accent_teal_primary">#0F766E</color>
+    <color name="accent_teal_on_primary">#FFFFFF</color>
+    <color name="accent_teal_primary_container">#CCFBF1</color>
+    <color name="accent_teal_on_primary_container">#042F2E</color>
+    <color name="accent_teal_secondary">#0E7490</color>
+    <color name="accent_teal_on_secondary">#FFFFFF</color>
+    <color name="accent_teal_secondary_container">#CFFAFE</color>
+    <color name="accent_teal_on_secondary_container">#083344</color>
+    <color name="accent_teal_tertiary">#15803D</color>
+    <color name="accent_teal_on_tertiary">#FFFFFF</color>
+    <color name="accent_teal_tertiary_container">#DCFCE7</color>
+    <color name="accent_teal_on_tertiary_container">#052E16</color>
 </resources>

@@ -9,7 +9,7 @@ import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
+import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
@@ -18,9 +18,12 @@ import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.local.StorageAccess
 import com.alvaro.musicly.data.metadata.CoverProcessor
 import com.alvaro.musicly.data.metadata.EditableTags
+import com.alvaro.musicly.data.network.SafeUrls
 import com.alvaro.musicly.databinding.ActivityEditTagsBinding
 import com.alvaro.musicly.databinding.DialogCoverUrlBinding
 import com.alvaro.musicly.ui.tags.EditTagsViewModel
+import com.alvaro.musicly.util.MB
+import com.alvaro.musicly.util.readLimited
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -30,17 +33,19 @@ import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-class EditTagsActivity : AppCompatActivity() {
+class EditTagsActivity : BaseActivity() {
 
     companion object {
         const val EXTRA_SONG_ID = "song_id"
-        private const val MAX_COVER_URL_BYTES = 5_000_000
+        private const val MAX_COVER_URL_BYTES = 10 * MB
+        private const val MAX_PICKED_IMAGE_BYTES = 20 * MB
     }
 
     private val coverClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
+        .addNetworkInterceptor(SafeUrls.validatingInterceptor())
         .build()
 
     private lateinit var binding: ActivityEditTagsBinding
@@ -188,7 +193,11 @@ class EditTagsActivity : AppCompatActivity() {
     private fun loadPickedImage(uri: Uri) {
         lifecycleScope.launch {
             val raw = withContext(Dispatchers.IO) {
-                runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                runCatching {
+                    contentResolver.openInputStream(uri)?.use {
+                        it.readLimited(MAX_PICKED_IMAGE_BYTES)
+                    }
+                }.getOrNull()
             }
             applyCoverBytes(raw)
         }
@@ -207,9 +216,8 @@ class EditTagsActivity : AppCompatActivity() {
     }
 
     private fun loadCoverFromUrl(urlText: String) {
-        val uri = Uri.parse(urlText)
-        val validScheme = uri.scheme == "http" || uri.scheme == "https"
-        if (!validScheme || uri.host.isNullOrBlank()) {
+        val safeUrl = SafeUrls.safeOrNull(urlText)
+        if (safeUrl == null) {
             Toast.makeText(this, R.string.cover_url_invalid, Toast.LENGTH_SHORT).show()
             return
         }
@@ -220,7 +228,7 @@ class EditTagsActivity : AppCompatActivity() {
             val raw = withContext(Dispatchers.IO) {
                 runCatching {
                     val request = Request.Builder()
-                        .url(urlText)
+                        .url(safeUrl)
                         .header("User-Agent", "Musicly/0.1")
                         .get()
                         .build()
@@ -228,7 +236,7 @@ class EditTagsActivity : AppCompatActivity() {
                         if (!response.isSuccessful) return@runCatching null
                         val body = response.body ?: return@runCatching null
                         if (body.contentLength() > MAX_COVER_URL_BYTES) return@runCatching null
-                        body.bytes().takeIf { it.size <= MAX_COVER_URL_BYTES }
+                        body.byteStream().readLimited(MAX_COVER_URL_BYTES)
                     }
                 }.getOrNull()
             }

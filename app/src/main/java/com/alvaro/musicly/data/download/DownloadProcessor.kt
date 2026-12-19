@@ -4,10 +4,13 @@ import android.content.Context
 import android.util.Log
 import com.alvaro.musicly.R
 import com.alvaro.musicly.data.metadata.CoverProcessor
+import com.alvaro.musicly.data.network.SafeUrls
 import com.alvaro.musicly.data.youtube.YouTubeAudio
 import com.alvaro.musicly.data.youtube.YouTubeHttp
 import com.alvaro.musicly.data.youtube.YouTubeRepository
 import com.alvaro.musicly.data.youtube.YouTubeVideo
+import com.alvaro.musicly.util.MB
+import com.alvaro.musicly.util.readLimited
 import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,6 +38,7 @@ class DownloadProcessor(
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .addNetworkInterceptor(SafeUrls.validatingInterceptor(SafeUrls.COVER_HOSTS))
         .build()
 
     suspend fun process(item: DownloadItem, ensureActive: () -> Unit) {
@@ -316,14 +320,17 @@ class DownloadProcessor(
 
     private fun downloadCover(url: String?): ByteArray? {
         if (url.isNullOrBlank()) return null
+        val safeUrl = SafeUrls.safeOrNull(url, SafeUrls.COVER_HOSTS) ?: return null
         return runCatching {
             val request = Request.Builder()
-                .url(url)
+                .url(safeUrl)
                 .header("User-Agent", YouTubeHttp.USER_AGENT)
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return null
-                val bytes = response.body?.bytes() ?: return null
+                val body = response.body ?: return null
+                if (body.contentLength() > MAX_COVER_BYTES) return null
+                val bytes = body.byteStream().readLimited(MAX_COVER_BYTES)
                 CoverProcessor.process(bytes)
             }
         }.getOrNull()
@@ -349,5 +356,6 @@ class DownloadProcessor(
         const val TAG = "MusiclyDownload"
         const val MIN_FREE_AFTER_BYTES = 5L * 1024 * 1024
         const val MAX_DOWNLOAD_RETRIES = 1
+        const val MAX_COVER_BYTES = 10 * MB
     }
 }

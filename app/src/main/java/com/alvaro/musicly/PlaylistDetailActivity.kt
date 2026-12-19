@@ -1,42 +1,35 @@
 package com.alvaro.musicly
 
-import android.content.ComponentName
 import android.os.Bundle
 import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.alvaro.musicly.data.local.PlaylistEntry
 import com.alvaro.musicly.data.local.PlaylistYouTubeItem
 import com.alvaro.musicly.data.local.PlaylistSongEntry
-import com.alvaro.musicly.data.local.Song
-import com.alvaro.musicly.data.youtube.YouTubeAudio
-import com.alvaro.musicly.data.youtube.YouTubeVideo
 import com.alvaro.musicly.databinding.ActivityPlaylistDetailBinding
-import com.alvaro.musicly.playback.PlaybackService
+import com.alvaro.musicly.ui.common.BaseActivity
+import com.alvaro.musicly.ui.common.MiniPlayerController
 import com.alvaro.musicly.ui.playlists.PlaylistDetailViewModel
 import com.alvaro.musicly.ui.playlists.PlaylistEntryAdapter
+import com.alvaro.musicly.ui.playlists.PlaylistMediaItems
 import com.alvaro.musicly.util.M3u
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
-import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class PlaylistDetailActivity : AppCompatActivity() {
+class PlaylistDetailActivity : BaseActivity() {
 
     companion object {
         const val EXTRA_ID = "playlist_id"
@@ -46,10 +39,10 @@ class PlaylistDetailActivity : AppCompatActivity() {
     private lateinit var binding: ActivityPlaylistDetailBinding
     private val viewModel: PlaylistDetailViewModel by viewModels()
     private lateinit var entryAdapter: PlaylistEntryAdapter
+    private lateinit var miniPlayer: MiniPlayerController
     private var playlistId: Long = 0
 
-    private var controllerFuture: ListenableFuture<MediaController>? = null
-    private var controller: MediaController? = null
+    private val controller: MediaController? get() = miniPlayer.controller
     private var songEntries: List<PlaylistSongEntry> = emptyList()
     private var youTubeItems: List<PlaylistYouTubeItem> = emptyList()
 
@@ -104,7 +97,15 @@ class PlaylistDetailActivity : AppCompatActivity() {
 
         binding.playAllButton.setOnClickListener { playAll() }
         binding.fabAddSongs.setOnClickListener { showSongPicker() }
-        connectController()
+        miniPlayer = MiniPlayerController(this, binding.miniPlayer) { connected ->
+            connected.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) = updateNowPlaying()
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) =
+                    updateNowPlaying()
+            })
+            updateNowPlaying()
+        }
+        miniPlayer.connect()
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -144,56 +145,14 @@ class PlaylistDetailActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        controllerFuture?.let { MediaController.releaseFuture(it) }
-        controller = null
-        controllerFuture = null
+        miniPlayer.release()
         super.onDestroy()
     }
 
-    private fun connectController() {
-        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        controllerFuture = MediaController.Builder(this, token).buildAsync()
-        controllerFuture?.addListener({
-            controller = controllerFuture?.get()
-        }, ContextCompat.getMainExecutor(this))
+    private fun updateNowPlaying() {
+        val player = controller ?: return
+        entryAdapter.setNowPlaying(player.currentMediaItem?.mediaId, player.isPlaying)
     }
-
-    private fun toMediaItem(song: Song): MediaItem =
-        MediaItem.Builder()
-            .setMediaId(song.mediaId.toString())
-            .setUri(song.contentUri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(song.title)
-                    .setArtist(song.artist)
-                    .setAlbumTitle(song.album)
-                    .build(),
-            )
-            .build()
-
-    private fun youTubeVideo(item: PlaylistYouTubeItem): YouTubeVideo = YouTubeVideo(
-        videoId = item.videoId,
-        url = "https://www.youtube.com/watch?v=${item.videoId}",
-        title = item.title,
-        uploader = item.uploader,
-        durationSeconds = item.durationSeconds,
-        thumbnailUrl = item.thumbnailUrl,
-    )
-
-    private fun youTubeMediaItem(item: PlaylistYouTubeItem, audio: YouTubeAudio): MediaItem =
-        MediaItem.Builder()
-            .setMediaId("yt:${item.videoId}")
-            .setUri(audio.url)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(item.title)
-                    .setArtist(item.uploader)
-                    .setDurationMs(item.durationSeconds * 1000)
-                    .setArtworkUri(item.thumbnailUrl?.toUri())
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                    .build(),
-            )
-            .build()
 
     private fun playEntry(entry: PlaylistEntry) {
         when (entry) {
@@ -201,7 +160,11 @@ class PlaylistDetailActivity : AppCompatActivity() {
                 val player = controller ?: return
                 val songs = songEntries.map { it.song }
                 val index = songs.indexOfFirst { it.mediaId == entry.song.mediaId }.coerceAtLeast(0)
-                player.setMediaItems(songs.map(::toMediaItem), index, 0L)
+                player.setMediaItems(
+                    songs.map(PlaylistMediaItems::localMediaItem),
+                    index,
+                    0L,
+                )
                 player.prepare()
                 player.play()
             }
@@ -212,9 +175,9 @@ class PlaylistDetailActivity : AppCompatActivity() {
     private fun playYouTube(item: PlaylistYouTubeItem) {
         lifecycleScope.launch {
             try {
-                val audio = youTubeRepository.resolveAudio(youTubeVideo(item))
+                val audio = youTubeRepository.resolveAudio(PlaylistMediaItems.youTubeVideo(item))
                 val player = controller ?: return@launch
-                player.setMediaItem(youTubeMediaItem(item, audio))
+                player.setMediaItem(PlaylistMediaItems.youTubeMediaItem(item, audio))
                 player.prepare()
                 player.play()
             } catch (e: Exception) {
@@ -234,35 +197,23 @@ class PlaylistDetailActivity : AppCompatActivity() {
         if (entries.isEmpty()) return
         lifecycleScope.launch {
             binding.playAllButton.isEnabled = false
-            val items = mutableListOf<MediaItem>()
-            var skipped = 0
-            try {
-                for (entry in entries) {
-                    when (entry) {
-                        is PlaylistEntry.Local -> items += toMediaItem(entry.song)
-                        is PlaylistEntry.YouTube -> {
-                            val audio = runCatching {
-                                youTubeRepository.resolveAudio(youTubeVideo(entry.item))
-                            }.getOrNull()
-                            if (audio == null) skipped++ else items += youTubeMediaItem(entry.item, audio)
-                        }
-                    }
-                }
+            val result = try {
+                PlaylistMediaItems.build(entries, youTubeRepository)
             } finally {
                 binding.playAllButton.isEnabled = true
             }
-            if (items.isEmpty()) {
+            if (result.items.isEmpty()) {
                 Snackbar.make(binding.root, R.string.youtube_play_error_queue, Snackbar.LENGTH_LONG)
                     .show()
                 return@launch
             }
-            player.setMediaItems(items, 0, 0L)
+            player.setMediaItems(result.items, 0, 0L)
             player.prepare()
             player.play()
-            if (skipped > 0) {
+            if (result.skipped > 0) {
                 Snackbar.make(
                     binding.root,
-                    getString(R.string.play_all_skipped, skipped),
+                    getString(R.string.play_all_skipped, result.skipped),
                     Snackbar.LENGTH_LONG,
                 ).show()
             }

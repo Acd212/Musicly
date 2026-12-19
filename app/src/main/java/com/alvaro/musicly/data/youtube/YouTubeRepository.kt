@@ -1,5 +1,6 @@
 package com.alvaro.musicly.data.youtube
 
+import com.alvaro.musicly.data.network.SafeUrls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
@@ -68,8 +69,10 @@ class YouTubeRepository(
                 .firstOrNull()
                 ?: throw IllegalStateException("No hay ningún stream de audio disponible")
 
+            // Solo HTTPS público: nunca hosts locales ni HTTP en claro.
+            val audioUrl = SafeUrls.requireSafe(stream.content).toString()
             YouTubeAudio(
-                url = stream.content,
+                url = audioUrl,
                 mimeType = stream.format?.mimeType ?: "audio/mp4",
                 bitrateKbps = stream.averageBitrate / 1000,
             )

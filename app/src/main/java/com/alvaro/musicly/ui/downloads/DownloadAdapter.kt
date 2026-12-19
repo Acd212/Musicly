@@ -16,6 +16,7 @@ import com.alvaro.musicly.databinding.ItemDownloadBinding
 
 class DownloadAdapter(
     private val onAction: (DownloadItem) -> Unit,
+    private val onPause: (DownloadItem) -> Unit,
 ) : ListAdapter<DownloadItem, DownloadAdapter.ViewHolder>(Diff) {
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
@@ -24,7 +25,7 @@ class DownloadAdapter(
             parent,
             false,
         )
-        return ViewHolder(binding, onAction)
+        return ViewHolder(binding, onAction, onPause)
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
@@ -34,6 +35,7 @@ class DownloadAdapter(
     class ViewHolder(
         private val binding: ItemDownloadBinding,
         private val onAction: (DownloadItem) -> Unit,
+        private val onPause: (DownloadItem) -> Unit,
     ) : RecyclerView.ViewHolder(binding.root) {
 
         fun bind(item: DownloadItem) {
@@ -62,6 +64,14 @@ class DownloadAdapter(
             binding.action.setImageResource(icon)
             binding.action.contentDescription = description
             binding.action.setOnClickListener { onAction(item) }
+
+            val canPause = item.status == DownloadStatus.PENDING ||
+                item.status == DownloadStatus.DOWNLOADING ||
+                item.status == DownloadStatus.CONVERTING ||
+                item.status == DownloadStatus.TAGGING
+            binding.pause.visibility = if (canPause) View.VISIBLE else View.GONE
+            binding.pause.contentDescription = context.getString(R.string.pause_download)
+            binding.pause.setOnClickListener { onPause(item) }
         }
     }
 

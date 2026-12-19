@@ -57,6 +57,19 @@
                 android:contentDescription="@string/add_favorite"
                 android:src="@drawable/ic_favorite_border"
                 app:tint="?attr/colorPrimary" />
+
+            <ImageView
+                android:id="@+id/cardCurrent"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_gravity="top|start"
+                android:layout_margin="6dp"
+                android:background="@drawable/bg_cover_placeholder_round"
+                android:contentDescription="@string/playing"
+                android:padding="4dp"
+                android:src="@drawable/ic_equalizer"
+                android:visibility="gone"
+                app:tint="?attr/colorPrimary" />
         </FrameLayout>
 
         <TextView

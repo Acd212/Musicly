@@ -18,7 +18,7 @@ class LyricsRepository {
         val base = path.substringBeforeLast('.', path)
         for (extension in listOf("lrc", "txt")) {
             val file = File("$base.$extension")
-            if (file.isFile && file.canRead()) {
+            if (file.isFile && file.canRead() && file.length() <= MAX_LYRICS_BYTES) {
                 val text = parseLrc(file.readText())
                 if (text.isNotBlank()) return@withContext text
             }
@@ -47,5 +47,9 @@ class LyricsRepository {
                 timestamp.replace(metadata.replace(line, ""), "").trimEnd()
             }
             .trim()
+    }
+
+    private companion object {
+        const val MAX_LYRICS_BYTES = 2L * 1024 * 1024
     }
 }

@@ -5,7 +5,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
+import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.core.content.ContextCompat
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -17,7 +17,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import java.util.Locale
 import kotlin.math.roundToInt
 
-class EffectsActivity : AppCompatActivity() {
+class EffectsActivity : BaseActivity() {
 
     private lateinit var binding: ActivityEffectsBinding
     private var controllerFuture: ListenableFuture<MediaController>? = null

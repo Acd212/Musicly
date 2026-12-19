@@ -26,6 +26,8 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun cancel(id: Long) = viewModelScope.launch { repository.cancel(id) }
 
+    fun pause(id: Long) = viewModelScope.launch { repository.pause(id) }
+
     fun resume(id: Long) = viewModelScope.launch { repository.resume(id) }
 
     fun pauseAll() = viewModelScope.launch { repository.pauseAll() }
