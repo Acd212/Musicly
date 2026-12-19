@@ -10,8 +10,8 @@ import androidx.room.Upsert
 @Dao
 interface QueueDao {
 
-    @Query("SELECT songId FROM queue_items ORDER BY position")
-    suspend fun loadSongIds(): List<Long>
+    @Query("SELECT * FROM queue_items ORDER BY position")
+    suspend fun loadItems(): List<QueueItem>
 
     @Query("SELECT * FROM queue_state WHERE id = 1")
     suspend fun loadState(): QueueState?
@@ -26,9 +26,9 @@ interface QueueDao {
     suspend fun saveState(state: QueueState)
 
     @Transaction
-    suspend fun saveQueue(songIds: List<Long>, state: QueueState) {
+    suspend fun saveQueue(items: List<QueueItem>, state: QueueState) {
         clearItems()
-        insertItems(songIds.mapIndexed { index, id -> QueueItem(index, id) })
+        insertItems(items.mapIndexed { index, item -> item.copy(position = index) })
         saveState(state)
     }
 }

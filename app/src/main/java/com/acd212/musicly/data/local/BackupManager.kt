@@ -75,7 +75,7 @@ class BackupManager(
 
         private const val SUPPORTED_VERSION = 1
         private const val MIN_DB_VERSION = 3
-        private const val MAX_DB_VERSION = 6
+        private const val MAX_DB_VERSION = 7
         private const val MAX_ZIP_BYTES = 256 * MB
         private const val MAX_ENTRY_BYTES = 512 * MB
         private const val MAX_PREFS_BYTES = 1 * MB

@@ -37,8 +37,8 @@ scripts/compilar assembleDebug
 scripts/compilar assembleRelease
 ```
 
-El APK queda en `APK/` con la versión en el nombre (`Musicly-2.0.apk` en release,
-`Musicly-2.0-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
+El APK queda en `APK/` con la versión en el nombre (`Musicly-2.1.apk` en release,
+`Musicly-2.1-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
 
 ## Licencia
 

@@ -36,6 +36,7 @@
 
     <string name="shuffle_on">Aleatorio activado</string>
     <string name="shuffle_off">Aleatorio desactivado</string>
+    <string name="shuffle_off_for_queue">Aleatorio desactivado para respetar la cola manual</string>
     <string name="repeat_off">Repetición desactivada</string>
     <string name="repeat_all">Repetir todo</string>
     <string name="repeat_one">Repetir una canción</string>
@@ -53,6 +54,12 @@
     <string name="group_empty_folders">carpetas</string>
     <string name="group_empty_body">No hay nada que mostrar con los filtros actuales.</string>
     <string name="group_no_songs">Sin canciones en este grupo</string>
+    <string name="group_play_all">Reproducir todas</string>
+    <string name="group_add_to_queue">Añadir todas a la cola</string>
+    <string name="group_add_to_playlist">Añadir todas a una lista</string>
+    <string name="group_added_to_queue">%1$d canciones añadidas a la cola</string>
+    <string name="group_added_to_playlist">%1$d canciones añadidas a %2$s</string>
+    <string name="songs_already_in_playlist">Ya estaban todas en «%1$s»</string>
     <string name="filter_recent">Recientes</string>
     <string name="filter_most_played">Más escuchadas</string>
     <string name="recent_empty_title">Sin reproducciones recientes</string>
@@ -92,9 +99,10 @@
     <string name="remove_from_queue">Quitar de la cola</string>
     <string name="save_queue_as_playlist">Guardar cola como lista</string>
     <string name="queue_empty">La cola está vacía</string>
+    <string name="queue_no_manual">No hay canciones añadidas a mano</string>
     <string name="clear_queue">Vaciar cola</string>
     <string name="clear_queue_title">Vaciar cola</string>
-    <string name="clear_queue_message">Se quitarán todas las canciones de la cola y se detendrá la reproducción.</string>
+    <string name="clear_queue_message">Se quitarán las canciones añadidas a mano. La reproducción actual continuará.</string>
     <string name="clear_queue_confirm">Vaciar</string>
     <string name="playlist_saved">Lista guardada</string>
 

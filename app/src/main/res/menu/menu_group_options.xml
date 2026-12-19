@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/action_group_play_all"
+        android:title="@string/group_play_all" />
+    <item
+        android:id="@+id/action_group_add_queue"
+        android:title="@string/group_add_to_queue" />
+    <item
+        android:id="@+id/action_group_add_playlist"
+        android:title="@string/group_add_to_playlist" />
+</menu>
