@@ -579,16 +579,16 @@ class MainActivity : BaseActivity() {
         val player = controller ?: return
         if (songs.isEmpty()) return
 
-        // Se carga como contexto la lista desde la canción tocada en adelante:
-        // siguiente/anterior funcionan igual en la app, la notificación y el
-        // Bluetooth, y "anterior" no entra en canciones previas a la elegida.
+        // La lista completa se carga como contexto (cola invisible): siguiente y
+        // anterior funcionan en la app, la notificación y el Bluetooth. La cola
+        // visible (manuales) se mantiene encima y tiene prioridad al navegar.
         val pendingManual = QueueEditor.pendingManual(player)
         val start = index.coerceIn(0, songs.lastIndex)
-        val items = songs.drop(start).map { toMediaItem(it) }
-        player.setMediaItems(items, 0, 0L)
+        val items = songs.map { toMediaItem(it) }
+        player.setMediaItems(items, start, 0L)
         // Lo añadido a mano se conserva detrás de la nueva canción actual.
         if (pendingManual.isNotEmpty()) {
-            player.addMediaItems(1.coerceAtMost(player.mediaItemCount), pendingManual)
+            player.addMediaItems((start + 1).coerceAtMost(player.mediaItemCount), pendingManual)
         }
         player.prepare()
         player.play()

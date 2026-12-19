@@ -12,6 +12,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -134,9 +135,41 @@ class PlaybackService : MediaSessionService() {
 
         registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
 
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaSession.Builder(this, boxAwarePlayer(player))
             .setCallback(sessionCallback)
             .build()
+    }
+
+    /**
+     * La cola visible (manuales) manda sobre la invisible (biblioteca): con
+     * manuales presentes, "anterior" recorre el orden visible (manuales +
+     * actual) y nunca salta a la canción previa de la biblioteca; en la primera
+     * reinicia.
+     */
+    private fun boxAwarePlayer(delegate: Player): Player = object : ForwardingPlayer(delegate) {
+        override fun seekToPrevious() {
+            if (!previousInBox()) super.seekToPrevious()
+        }
+
+        override fun seekToPreviousMediaItem() {
+            if (!previousInBox()) super.seekToPreviousMediaItem()
+        }
+
+        private fun previousInBox(): Boolean {
+            val manuals = (0 until mediaItemCount)
+                .filter { QueueMarkers.isManual(getMediaItemAt(it)) }
+            if (manuals.isEmpty()) return false
+            val current = currentMediaItemIndex
+            val visible = (manuals + current).distinct().sorted()
+            val position = visible.indexOf(current)
+            val target = visible.getOrNull(position - 1)
+            if (target == null) {
+                seekTo(0L)
+            } else {
+                seekTo(target, 0L)
+            }
+            return true
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
