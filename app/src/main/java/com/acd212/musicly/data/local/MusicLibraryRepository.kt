@@ -131,6 +131,14 @@ class MusicLibraryRepository(
         val existingSongs = songDao.allOnce().associateBy { it.mediaId }
         val existingIds = existingSongs.keys
         val existingGenres = existingSongs.mapValues { it.value.genre }
+        // Las copias descargadas de Drive ya tienen fila propia con icono de nube:
+        // el escaneo de MediaStore no debe crear una segunda fila duplicada.
+        val cloudCopyIds = existingSongs.values
+            .filter { it.isCloudDownloaded }
+            .mapTo(hashSetOf()) { it.mediaId }
+        val cloudCopyPaths = existingSongs.values
+            .filter { it.isCloudDownloaded }
+            .mapNotNullTo(hashSetOf()) { it.filePath }
         val resolver = context.contentResolver
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
@@ -177,6 +185,7 @@ class MusicLibraryRepository(
                 val durationMs = cursor.getLong(durationColumn)
                 val sizeBytes = if (sizeColumn >= 0) cursor.getLong(sizeColumn) else 0L
                 val path = if (dataColumn >= 0) cursor.getString(dataColumn) else null
+                if (id in cloudCopyIds || (path != null && path in cloudCopyPaths)) continue
                 if (!passesFilters(path, durationMs, sizeBytes, minDurationMs, minSizeBytes, folderRoots)) {
                     continue
                 }
@@ -202,13 +211,14 @@ class MusicLibraryRepository(
 
         found += scanUnindexedOpus(
             resolver = resolver,
-            indexedPaths = found.mapNotNull { it.filePath }.toHashSet(),
+            indexedPaths = found.mapNotNull { it.filePath }.toHashSet() + cloudCopyPaths,
             unknownArtist = unknownArtist,
             unknownAlbum = unknownAlbum,
             minDurationMs = minDurationMs,
             minSizeBytes = minSizeBytes,
             folderRoots = folderRoots,
             previousGenres = existingGenres,
+            excludedIds = cloudCopyIds,
         )
 
         val newSongs = found.filter { it.mediaId !in existingIds }
@@ -295,6 +305,7 @@ class MusicLibraryRepository(
         minSizeBytes: Long,
         folderRoots: List<String>,
         previousGenres: Map<Long, String>,
+        excludedIds: Set<Long> = emptySet(),
     ): List<Song> {
         val results = mutableListOf<Song>()
         val filesCollection = MediaStore.Files.getContentUri("external")
@@ -315,6 +326,7 @@ class MusicLibraryRepository(
                     if (!file.isFile || !file.canRead()) continue
 
                     val fileId = cursor.getLong(idColumn)
+                    if (fileId in excludedIds || -fileId in excludedIds) continue
                     val metadata = OpusFileParser.parse(file)
                     val durationMs = metadata?.durationMs ?: 0L
                     if (!passesFilters(

@@ -41,12 +41,13 @@ abstract class SongDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertAll(songs: List<Song>)
 
-    @Query("DELETE FROM songs")
-    abstract suspend fun deleteAll()
+    /** Solo borra canciones locales normales; conserva las de nube y copias descargadas. */
+    @Query("DELETE FROM songs WHERE source = 'local' AND cloudLinkId IS NULL")
+    abstract suspend fun deleteScannedLocals()
 
     @Transaction
     open suspend fun replaceAll(songs: List<Song>) {
-        deleteAll()
+        deleteScannedLocals()
         insertAll(songs)
     }
 }

@@ -105,6 +105,12 @@ class SearchMetadataActivity : BaseActivity() {
                 return@launch
             }
             song = loaded
+            if (loaded.isCloudStreaming) {
+                Toast.makeText(this@SearchMetadataActivity, R.string.cloud_read_only, Toast.LENGTH_LONG)
+                    .show()
+                finish()
+                return@launch
+            }
             val tags = viewModel.loadTags(loaded)
             baseTags = tags
             binding.searchTitle.setText(tags.title.ifBlank { loaded.title })

@@ -79,6 +79,17 @@
         android:textColor="?attr/colorOnSurfaceVariant" />
 
     <ImageView
+        android:id="@+id/songCloud"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_marginStart="4dp"
+        android:contentDescription="@string/cloud_item_streaming_badge"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_cloud"
+        android:visibility="gone"
+        app:tint="?attr/colorPrimary" />
+
+    <ImageView
         android:id="@+id/songCurrent"
         android:layout_width="20dp"
         android:layout_height="20dp"

@@ -27,6 +27,8 @@ object SafeUrls {
         "ytimg.com",
         // Cover Art Archive redirige las imágenes a su almacenamiento en archive.org.
         "archive.org",
+        // Miniaturas de Google Drive (lh3.googleusercontent.com…).
+        "googleusercontent.com",
     )
 
     /** Releases y descarga del APK de actualización. */
@@ -40,6 +42,13 @@ object SafeUrls {
 
     /** Streaming de audio de YouTube. */
     val STREAM_HOSTS = setOf("googlevideo.com")
+
+    /** API y miniaturas públicas de Google Drive. */
+    val DRIVE_HOSTS = setOf(
+        "googleapis.com",
+        "googleusercontent.com",
+        "drive.google.com",
+    )
 
     /**
      * Valida [url] y la devuelve como [HttpUrl]. Lanza [IllegalArgumentException]

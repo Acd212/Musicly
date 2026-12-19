@@ -28,6 +28,8 @@ class NowPlayingViewModel(application: Application) : AndroidViewModel(applicati
 
     suspend fun loadLyrics(songId: Long): String? {
         val song = app.database.songDao().byId(songId) ?: return null
+        // Las pistas en streaming no tienen .lrc local.
+        if (song.isCloudStreaming) return null
         return lyricsRepository.load(song)
     }
 

@@ -37,4 +37,27 @@ object QueueModel {
         if (from == currentIndex || to == currentIndex) return false
         return (from < currentIndex) == (to < currentIndex)
     }
+
+    /** Plan para «Vaciar cola»: qué índices quitar y si hay que detener la reproducción. */
+    data class ClearPlan(
+        val indices: List<Int>,
+        val stopPlayback: Boolean,
+    )
+
+    /**
+     * Considera manuales todos los elementos marcados (reproducidos, actual y
+     * pendientes). Si toda la cola es manual se vacía y se detiene; si la
+     * actual es manual pero hay contexto, se conserva sonando y se quitan los
+     * demás manuales.
+     */
+    fun clearManual(manualFlags: List<Boolean>, currentIndex: Int): ClearPlan {
+        val manual = manualFlags.indices.filter { manualFlags[it] }
+        if (manual.isEmpty()) return ClearPlan(emptyList(), false)
+        if (manual.size == manualFlags.size) {
+            return ClearPlan(manualFlags.indices.toList(), stopPlayback = true)
+        }
+        val currentIsManual = currentIndex in manualFlags.indices && manualFlags[currentIndex]
+        val remove = if (currentIsManual) manual.filter { it != currentIndex } else manual
+        return ClearPlan(remove, stopPlayback = false)
+    }
 }
