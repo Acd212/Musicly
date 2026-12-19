@@ -17,6 +17,13 @@ class SafeUrlsTest {
         assertTrue(SafeUrls.isSafe("https://is1-ssl.mzstatic.com/image/thumb/x.jpg", SafeUrls.COVER_HOSTS))
         assertTrue(SafeUrls.isSafe("https://rr1---sn-abc.googlevideo.com/videoplayback?id=1", SafeUrls.STREAM_HOSTS))
         assertTrue(SafeUrls.isSafe("https://objects.githubusercontent.com/x.apk", SafeUrls.GITHUB_HOSTS))
+        // Host al que redirige la descarga de un asset de release.
+        assertTrue(
+            SafeUrls.isSafe(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/x.apk?sig=1",
+                SafeUrls.GITHUB_HOSTS,
+            ),
+        )
     }
 
     @Test

@@ -34,6 +34,8 @@ object SafeUrls {
         "api.github.com",
         "github.com",
         "objects.githubusercontent.com",
+        // Los assets de release redirigen a este host desde 2024.
+        "release-assets.githubusercontent.com",
     )
 
     /** Streaming de audio de YouTube. */
