@@ -20,8 +20,10 @@ import com.alvaro.musicly.data.download.DownloadItem
         PlaylistSong::class,
         PlaylistYouTubeItem::class,
         DownloadItem::class,
+        CloudLink::class,
+        CloudFolder::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class MusiclyDatabase : RoomDatabase() {
@@ -32,6 +34,7 @@ abstract class MusiclyDatabase : RoomDatabase() {
     abstract fun queueDao(): QueueDao
     abstract fun playlistDao(): PlaylistDao
     abstract fun downloadDao(): DownloadDao
+    abstract fun cloudDao(): CloudDao
 
     companion object {
 
@@ -105,6 +108,55 @@ abstract class MusiclyDatabase : RoomDatabase() {
             }
         }
 
+        /** v7 → v8: nube de Google Drive (campos en canciones, enlaces y árbol de carpetas). */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `source` TEXT NOT NULL DEFAULT 'local'")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `remoteId` TEXT")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `cloudLinkId` TEXT")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `cloudFolderId` TEXT")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `remotePath` TEXT")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `mimeType` TEXT")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `sizeBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `etag` TEXT")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `modifiedTime` TEXT")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `thumbnailUrl` TEXT")
+                db.execSQL("ALTER TABLE `songs` ADD COLUMN `cloudAvailable` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_remoteId` ON `songs` (`remoteId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_cloudLinkId` ON `songs` (`cloudLinkId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_cloudFolderId` ON `songs` (`cloudFolderId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cloud_links` (
+                        `linkId` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        `lastSyncAt` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        PRIMARY KEY(`linkId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `cloud_folders` (
+                        `linkId` TEXT NOT NULL,
+                        `folderId` TEXT NOT NULL,
+                        `parentId` TEXT,
+                        `name` TEXT NOT NULL,
+                        `relativePath` TEXT NOT NULL,
+                        PRIMARY KEY(`linkId`, `folderId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_cloud_folders_linkId_parentId` " +
+                        "ON `cloud_folders` (`linkId`, `parentId`)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: MusiclyDatabase? = null
 
@@ -115,7 +167,13 @@ abstract class MusiclyDatabase : RoomDatabase() {
                     MusiclyDatabase::class.java,
                     "musicly.db",
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                    )
                     // La restauración de backups valida user_version 3..7 antes de
                     // aplicarse, así que este fallback no puede destruir datos con
                     // una copia de versión futura. Se mantiene para actualizaciones

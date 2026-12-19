@@ -8,7 +8,9 @@ import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
@@ -17,6 +19,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.alvaro.musicly.databinding.ActivityQueueBinding
 import com.alvaro.musicly.databinding.DialogEditTextBinding
+import com.alvaro.musicly.data.cloud.CloudDownloadService
+import com.alvaro.musicly.data.cloud.RemoteStatus
 import com.alvaro.musicly.data.local.PlaylistAppend
 import com.alvaro.musicly.data.local.PlaylistSummary
 import com.alvaro.musicly.data.local.PlaylistYouTubeItem
@@ -28,6 +32,7 @@ import com.alvaro.musicly.ui.queue.QueueAdapter
 import com.alvaro.musicly.ui.queue.QueueEditor
 import com.alvaro.musicly.ui.queue.QueueEntry
 import com.alvaro.musicly.playback.QueueMarkers
+import com.alvaro.musicly.playback.SongMediaItems
 import com.alvaro.musicly.ui.queue.QueueModel
 import com.alvaro.musicly.ui.queue.QueueViewModel
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -47,6 +52,7 @@ class QueueActivity : BaseActivity() {
     private val appSettings get() = app.settings
 
     private var currentEntries: List<QueueEntry> = emptyList()
+    private var remoteStatus: RemoteStatus = RemoteStatus.Empty
     private var scrolledToCurrent = false
     private var pendingBatch: List<YouTubeVideo> = emptyList()
     private var pendingSingle: QueueEntry? = null
@@ -105,10 +111,20 @@ class QueueActivity : BaseActivity() {
         lateinit var touchHelper: ItemTouchHelper
         adapter = QueueAdapter(
             onPlay = { entry ->
-                controller?.let { player ->
-                    if (entry.index != player.currentMediaItemIndex) {
-                        player.seekTo(entry.index, 0L)
-                        player.play()
+                val reason = remoteStatus.reasonForQueue(
+                    mediaKey = entry.mediaKey,
+                    isCloudStreaming = entry.isCloudStreaming,
+                    isYouTube = entry.isYouTube,
+                    cloudAvailable = entry.cloudAvailable,
+                )
+                if (reason != null) {
+                    Snackbar.make(binding.root, reason.messageRes, Snackbar.LENGTH_SHORT).show()
+                } else {
+                    controller?.let { player ->
+                        if (entry.index != player.currentMediaItemIndex) {
+                            player.seekTo(entry.index, 0L)
+                            player.play()
+                        }
                     }
                 }
             },
@@ -128,6 +144,16 @@ class QueueActivity : BaseActivity() {
             refreshQueue()
         }
         miniPlayer.connect()
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.remoteStatus.collect { status ->
+                    remoteStatus = status
+                    adapter.setRemoteStatus(status)
+                    refreshQueue()
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -185,7 +211,12 @@ class QueueActivity : BaseActivity() {
                 artist = item.mediaMetadata.artist?.toString().orEmpty(),
                 thumbnailUrl = item.mediaMetadata.artworkUri?.toString(),
                 durationSeconds = (item.mediaMetadata.durationMs ?: 0L) / 1000,
+                isCloudStreaming = SongMediaItems.isCloudStreaming(item),
+                cloudAvailable = SongMediaItems.isCloudAvailable(item),
             )
+        }.filter { entry ->
+            // Las pistas solo en streaming se ocultan si Nube no está lista.
+            !entry.isCloudStreaming || remoteStatus.cloudReady
         }
         adapter.submit(entries)
         adapter.setNowPlaying(
@@ -211,6 +242,26 @@ class QueueActivity : BaseActivity() {
             ) != PackageManager.PERMISSION_GRANTED
 
     private fun onQueueDownload(entry: QueueEntry) {
+        if (entry.isCloudStreaming) {
+            if (!remoteStatus.isCloudDownloadAllowed()) {
+                Snackbar.make(
+                    binding.root,
+                    if (remoteStatus.online) R.string.cloud_download_requires_ready
+                    else R.string.cloud_download_cancelled_offline,
+                    Snackbar.LENGTH_SHORT,
+                ).show()
+                return
+            }
+            val songId = entry.mediaId
+            if (songId == null) {
+                Snackbar.make(binding.root, R.string.song_not_found, Snackbar.LENGTH_SHORT).show()
+                return
+            }
+            CloudDownloadService.enqueueSong(this, songId)
+            Snackbar.make(binding.root, R.string.cloud_download_started, Snackbar.LENGTH_SHORT)
+                .show()
+            return
+        }
         if (needsWritePermission()) {
             pendingSingle = entry
             writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -299,17 +350,26 @@ class QueueActivity : BaseActivity() {
 
     private fun confirmClearQueue() {
         val player = controller ?: return
-        val indices = QueueEditor.pendingManualIndices(player)
-        if (indices.isEmpty()) {
+        val plan = QueueEditor.clearPlan(player)
+        if (plan.indices.isEmpty()) {
             Snackbar.make(binding.root, R.string.queue_no_manual, Snackbar.LENGTH_SHORT).show()
             return
         }
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.clear_queue_title)
-            .setMessage(R.string.clear_queue_message)
+            .setMessage(
+                if (plan.stopPlayback) R.string.clear_queue_message_stop
+                else R.string.clear_queue_message,
+            )
             .setPositiveButton(R.string.clear_queue_confirm) { _, _ ->
-                indices.sortedDescending().forEach { player.removeMediaItem(it) }
+                if (plan.stopPlayback) {
+                    player.stop()
+                    player.clearMediaItems()
+                } else {
+                    plan.indices.sortedDescending().forEach { player.removeMediaItem(it) }
+                }
                 refreshQueue()
+                miniPlayer.update()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()

@@ -8,6 +8,7 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.alvaro.musicly.R
+import com.alvaro.musicly.data.cloud.RemoteStatus
 import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.metadata.AlbumArtLoader
 import com.alvaro.musicly.databinding.ItemSongCardBinding
@@ -27,6 +28,13 @@ class SongCardAdapter(
 
     private var currentMediaKey: String? = null
     private var isPlaying: Boolean = false
+    private var remoteStatus: RemoteStatus = RemoteStatus.Empty
+
+    fun setRemoteStatus(status: RemoteStatus) {
+        if (remoteStatus == status) return
+        remoteStatus = status
+        notifyDataSetChanged()
+    }
 
     fun setNowPlaying(mediaKey: String?, isPlaying: Boolean) {
         if (currentMediaKey == mediaKey && this.isPlaying == isPlaying) return
@@ -94,6 +102,9 @@ class SongCardAdapter(
                     com.google.android.material.R.attr.colorOutline
                 },
             )
+            val reason = remoteStatus.reasonFor(song)
+            val unavailable = reason != null
+            binding.root.alpha = if (unavailable) 0.45f else 1f
             binding.titleCard.text = song.title
             binding.titleCard.setTextColor(
                 MaterialColors.getColor(
@@ -105,7 +116,21 @@ class SongCardAdapter(
                     },
                 ),
             )
-            binding.artistCard.text = song.artist
+            binding.artistCard.text = if (reason != null) {
+                "${song.artist} · ${context.getString(reason.messageRes)}"
+            } else {
+                song.artist
+            }
+            val showCloud = song.showCloudIcon || unavailable
+            binding.cardCloud.visibility = if (showCloud) View.VISIBLE else View.GONE
+            if (showCloud) {
+                binding.cardCloud.setImageResource(
+                    if (unavailable) R.drawable.ic_cloud_off else R.drawable.ic_cloud,
+                )
+                binding.cardCloud.contentDescription = reason?.let {
+                    context.getString(it.messageRes)
+                } ?: context.getString(R.string.cloud_item_streaming_badge)
+            }
             binding.favoriteCard.setImageResource(
                 if (item.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
             )
@@ -124,7 +149,7 @@ class SongCardAdapter(
             binding.coverFallbackCard.visibility = View.VISIBLE
             coverJob?.cancel()
             coverJob = scope.launch {
-                val bitmap = albumArtLoader.load(song.mediaId, song.contentUri)
+                val bitmap = albumArtLoader.load(song)
                 if (boundMediaId == song.mediaId) {
                     if (bitmap != null) {
                         binding.coverCard.setImageBitmap(bitmap)

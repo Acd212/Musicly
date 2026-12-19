@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
+import com.alvaro.musicly.data.cloud.RemoteStatus
 import com.alvaro.musicly.data.local.HistoryEntry
 import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.databinding.ItemHistoryBinding
@@ -13,6 +14,14 @@ import com.alvaro.musicly.databinding.ItemHistoryBinding
 class HistoryAdapter(
     private val onPlay: (Song) -> Unit,
 ) : ListAdapter<HistoryEntry, HistoryAdapter.ViewHolder>(Diff) {
+
+    private var remoteStatus: RemoteStatus = RemoteStatus.Empty
+
+    fun setRemoteStatus(status: RemoteStatus) {
+        if (remoteStatus == status) return
+        remoteStatus = status
+        notifyDataSetChanged()
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
         val binding = ItemHistoryBinding.inflate(
@@ -24,7 +33,7 @@ class HistoryAdapter(
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        holder.bind(getItem(position))
+        holder.bind(getItem(position), remoteStatus)
     }
 
     class ViewHolder(
@@ -32,10 +41,15 @@ class HistoryAdapter(
         private val onPlay: (Song) -> Unit,
     ) : RecyclerView.ViewHolder(binding.root) {
 
-        fun bind(entry: HistoryEntry) {
+        fun bind(entry: HistoryEntry, remoteStatus: RemoteStatus) {
             val context = binding.root.context
+            val reason = remoteStatus.reasonFor(entry.song)
             binding.title.text = entry.song.title
-            binding.artist.text = entry.song.artist
+            binding.artist.text = if (reason != null) {
+                "${entry.song.artist} · ${context.getString(reason.messageRes)}"
+            } else {
+                entry.song.artist
+            }
             binding.playCount.text = context.resources.getQuantityString(
                 com.alvaro.musicly.R.plurals.history_play_count,
                 entry.playCount,
@@ -47,6 +61,22 @@ class HistoryAdapter(
                 DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or
                     DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_ABBREV_RELATIVE,
             )
+            val showCloud = entry.song.isCloudStreaming || entry.song.showCloudIcon
+            binding.historyCloud.visibility =
+                if (showCloud) android.view.View.VISIBLE else android.view.View.GONE
+            if (showCloud) {
+                binding.historyCloud.setImageResource(
+                    if (reason != null) {
+                        com.alvaro.musicly.R.drawable.ic_cloud_off
+                    } else {
+                        com.alvaro.musicly.R.drawable.ic_cloud
+                    },
+                )
+                binding.historyCloud.contentDescription = reason?.let {
+                    context.getString(it.messageRes)
+                } ?: context.getString(com.alvaro.musicly.R.string.cloud_item_streaming_badge)
+            }
+            binding.root.alpha = if (reason != null) 0.4f else 1f
             binding.root.setOnClickListener { onPlay(entry.song) }
         }
     }

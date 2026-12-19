@@ -83,6 +83,17 @@
         android:textColor="?attr/colorOnSecondaryContainer" />
 
     <ImageView
+        android:id="@+id/groupCloud"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_marginStart="4dp"
+        android:contentDescription="@string/cloud_item_streaming_badge"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_cloud"
+        android:visibility="gone"
+        app:tint="?attr/colorPrimary" />
+
+    <ImageView
         android:layout_width="24dp"
         android:layout_height="24dp"
         android:layout_marginStart="4dp"

@@ -124,6 +124,12 @@ class EditTagsActivity : BaseActivity() {
                 return@launch
             }
             song = loaded
+            if (loaded.isCloudStreaming) {
+                Toast.makeText(this@EditTagsActivity, R.string.cloud_read_only, Toast.LENGTH_LONG)
+                    .show()
+                finish()
+                return@launch
+            }
             val tags = viewModel.loadTags(loaded)
             populate(tags)
         }

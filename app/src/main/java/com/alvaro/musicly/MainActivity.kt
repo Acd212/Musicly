@@ -14,6 +14,7 @@ import android.text.format.Formatter
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
@@ -28,6 +29,9 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.alvaro.musicly.data.cloud.CloudDownloadService
+import com.alvaro.musicly.data.cloud.RemoteStatus
+import com.alvaro.musicly.data.cloud.UnavailableReason
 import com.alvaro.musicly.data.local.AllFilesAccess
 import com.alvaro.musicly.data.local.AppSettings
 import com.alvaro.musicly.data.local.PlaylistSummary
@@ -38,7 +42,9 @@ import com.alvaro.musicly.databinding.ActivityMainBinding
 import com.alvaro.musicly.databinding.DialogEditTextBinding
 import com.alvaro.musicly.playback.PlaybackService
 import com.alvaro.musicly.playback.QueueMarkers
+import com.alvaro.musicly.playback.SongMediaItems
 import com.alvaro.musicly.ui.common.MiniPlayerCoverLoader
+import com.alvaro.musicly.ui.library.CloudLocation
 import com.alvaro.musicly.ui.playlists.PlaylistActions
 import com.alvaro.musicly.ui.library.GroupAdapter
 import com.alvaro.musicly.ui.library.GroupEntry
@@ -55,6 +61,7 @@ import com.alvaro.musicly.ui.queue.QueueEditor
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.common.util.concurrent.ListenableFuture
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import kotlinx.coroutines.Dispatchers
@@ -70,9 +77,16 @@ class MainActivity : BaseActivity() {
     private lateinit var adapter: SongAdapter
     private lateinit var cardAdapter: SongCardAdapter
     private lateinit var groupAdapter: GroupAdapter
+    private lateinit var cloudSubfolderAdapter: GroupAdapter
+    private lateinit var cloudConcatAdapter: ConcatAdapter
     private lateinit var playlistAdapter: PlaylistAdapter
     private val playlistsViewModel: PlaylistsViewModel by viewModels()
     private var currentGroups: List<GroupEntry> = emptyList()
+    private var cloudSubfolders: List<GroupEntry> = emptyList()
+    private var librarySongsList: List<SongListItem> = emptyList()
+    private var cloudSongsList: List<SongListItem> = emptyList()
+    private var remoteStatus: RemoteStatus = RemoteStatus.Empty
+    private var cloudBackCallback: OnBackPressedCallback? = null
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -162,10 +176,7 @@ class MainActivity : BaseActivity() {
         adapter = SongAdapter(
             scope = lifecycleScope,
             albumArtLoader = albumArtLoader,
-            onClick = { song ->
-                val index = currentSongs.indexOfFirst { it.song.mediaId == song.mediaId }.coerceAtLeast(0)
-                play(currentSongs.map { it.song }, index)
-            },
+            onClick = ::onSongTap,
             onFavoriteClick = viewModel::toggleFavorite,
             onMoreClick = { song, anchor -> showSongMenu(anchor, song) },
         )
@@ -173,10 +184,7 @@ class MainActivity : BaseActivity() {
         cardAdapter = SongCardAdapter(
             scope = lifecycleScope,
             albumArtLoader = albumArtLoader,
-            onClick = { song ->
-                val index = currentSongs.indexOfFirst { it.song.mediaId == song.mediaId }.coerceAtLeast(0)
-                play(currentSongs.map { it.song }, index)
-            },
+            onClick = ::onSongTap,
             onFavoriteClick = viewModel::toggleFavorite,
             onMoreClick = { song, anchor -> showSongMenu(anchor, song) },
         )
@@ -190,6 +198,12 @@ class MainActivity : BaseActivity() {
                 hideKeyboard()
             },
         )
+        cloudSubfolderAdapter = GroupAdapter(
+            scope = lifecycleScope,
+            albumArtLoader = albumArtLoader,
+            onClick = { entry -> viewModel.openGroup(entry) },
+        )
+        cloudConcatAdapter = ConcatAdapter(cloudSubfolderAdapter, adapter)
         binding.groupList.adapter = groupAdapter
         playlistAdapter = PlaylistAdapter(
             onClick = { summary ->
@@ -203,8 +217,24 @@ class MainActivity : BaseActivity() {
         )
         binding.playlistList.adapter = playlistAdapter
         binding.fabNewPlaylist.setOnClickListener { showPlaylistEditDialog(null) }
-        binding.groupBack.setOnClickListener { viewModel.clearGroup() }
+        binding.groupBack.setOnClickListener {
+            if (viewModel.cloudLocation.value != null) {
+                viewModel.navigateCloudUp()
+            } else {
+                viewModel.clearGroup()
+            }
+        }
         binding.groupMore.setOnClickListener { showGroupMenu(it) }
+        cloudBackCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                if (viewModel.cloudLocation.value != null) {
+                    viewModel.navigateCloudUp()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        }.also { onBackPressedDispatcher.addCallback(this, it) }
         binding.libraryTabs.addOnTabSelectedListener(
             object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
                 override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) {
@@ -398,15 +428,41 @@ class MainActivity : BaseActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    private fun refreshDisplayedSongs() {
+        val inCloud = viewModel.cloudLocation.value != null
+        val list = if (inCloud) cloudSongsList else librarySongsList
+        currentSongs = list
+        adapter.submitList(list)
+        cardAdapter.submitList(list)
+        renderMode()
+    }
+
     private fun observeLibrary() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     viewModel.songs.collect { songs ->
-                        currentSongs = songs
-                        adapter.submitList(songs)
-                        cardAdapter.submitList(songs)
+                        librarySongsList = songs
+                        refreshDisplayedSongs()
+                    }
+                }
+                launch {
+                    viewModel.cloudFolderSongs.collect { songs ->
+                        cloudSongsList = songs
+                        refreshDisplayedSongs()
+                    }
+                }
+                launch {
+                    viewModel.cloudSubfolders.collect { entries ->
+                        cloudSubfolders = entries
+                        cloudSubfolderAdapter.submitList(entries)
                         renderMode()
+                    }
+                }
+                launch {
+                    viewModel.cloudLocation.collect { location ->
+                        cloudBackCallback?.isEnabled = location != null
+                        refreshDisplayedSongs()
                     }
                 }
                 launch {
@@ -414,6 +470,13 @@ class MainActivity : BaseActivity() {
                         currentGroups = groups
                         groupAdapter.submitList(groups)
                         renderMode()
+                    }
+                }
+                launch {
+                    ((application as MusiclyApp).remoteStatus).collect { status ->
+                        remoteStatus = status
+                        adapter.setRemoteStatus(status)
+                        cardAdapter.setRemoteStatus(status)
                     }
                 }
                 launch {
@@ -444,23 +507,35 @@ class MainActivity : BaseActivity() {
     private fun renderMode() {
         val tab = viewModel.tab.value
         val selection = viewModel.selection.value
+        val cloud = viewModel.cloudLocation.value
+        val inCloud = cloud != null
         val songsMode = tab == LibraryTab.SONGS
         val playlistsMode = tab == LibraryTab.PLAYLISTS
-        val showingGroups = !songsMode && !playlistsMode && selection == null
+        val showingGroups = !songsMode && !playlistsMode && selection == null && !inCloud
 
         binding.filterChipsScroll.visibility =
             if (songsMode && selection == null) View.VISIBLE else View.GONE
-        binding.searchLayout.visibility = if (playlistsMode) View.GONE else View.VISIBLE
+        binding.searchLayout.visibility =
+            if (playlistsMode || inCloud) View.GONE else View.VISIBLE
         binding.fabNewPlaylist.visibility = if (playlistsMode) View.VISIBLE else View.GONE
-        binding.groupHeader.visibility = if (selection != null) View.VISIBLE else View.GONE
-        binding.groupHeaderTitle.text = selection?.title ?: ""
-        binding.groupHeaderCount.text = if (selection != null) currentSongs.size.toString() else ""
+        binding.groupHeader.visibility =
+            if (selection != null || inCloud) View.VISIBLE else View.GONE
+        binding.groupHeaderTitle.text = when {
+            inCloud -> cloud?.breadcrumb.orEmpty()
+            selection != null -> selection.title
+            else -> ""
+        }
+        binding.groupHeaderCount.text =
+            if (inCloud || selection != null) currentSongs.size.toString() else ""
 
         // Lista o tarjetas (solo en la pestaña Canciones sin grupo abierto).
-        val cards = songsMode && selection == null &&
+        val cards = songsMode && selection == null && !inCloud &&
             (application as MusiclyApp).settings.libraryViewMode == AppSettings.VIEW_CARDS
-        val targetAdapter: androidx.recyclerview.widget.RecyclerView.Adapter<*> =
-            if (cards) cardAdapter else adapter
+        val targetAdapter: androidx.recyclerview.widget.RecyclerView.Adapter<*> = when {
+            inCloud -> cloudConcatAdapter
+            cards -> cardAdapter
+            else -> adapter
+        }
         if (binding.songList.adapter !== targetAdapter) {
             binding.songList.layoutManager =
                 if (cards) GridLayoutManager(this, 2) else LinearLayoutManager(this)
@@ -474,6 +549,8 @@ class MainActivity : BaseActivity() {
             showingGroups = showingGroups,
             selection = selection,
             showingPlaylists = playlistsMode,
+            cloudLocation = cloud,
+            cloudSubfoldersCount = cloudSubfolders.size,
         )
     }
 
@@ -504,28 +581,40 @@ class MainActivity : BaseActivity() {
         showingGroups: Boolean = false,
         selection: GroupSelection? = null,
         showingPlaylists: Boolean = false,
+        cloudLocation: CloudLocation? = null,
+        cloudSubfoldersCount: Int = 0,
     ) {
+        val inCloud = cloudLocation != null
         val playlistCount = playlistsViewModel.playlists.value.size
         val itemCount = when {
             showingPlaylists -> playlistCount
             showingGroups -> currentGroups.size
+            inCloud -> songs.size + cloudSubfoldersCount
             else -> songs.size
         }
         val empty = itemCount == 0
         binding.emptyState.visibility = if (empty) View.VISIBLE else View.GONE
-        binding.songList.visibility =
+        binding.songList.visibility = if (inCloud) {
+            if (itemCount > 0) View.VISIBLE else View.GONE
+        } else {
             if (!showingGroups && !showingPlaylists && songs.isNotEmpty()) View.VISIBLE else View.GONE
+        }
         binding.groupList.visibility =
             if (showingGroups && currentGroups.isNotEmpty()) View.VISIBLE else View.GONE
         binding.playlistList.visibility =
             if (showingPlaylists && playlistCount > 0) View.VISIBLE else View.GONE
         if (!empty) return
 
-        binding.scanButton.visibility = if (showingPlaylists) View.GONE else View.VISIBLE
+        binding.scanButton.visibility =
+            if (showingPlaylists || inCloud) View.GONE else View.VISIBLE
         when {
             showingPlaylists -> {
                 binding.emptyTitle.setText(R.string.empty_playlists_title)
                 binding.emptyBody.setText(R.string.empty_playlists_body)
+            }
+            inCloud -> {
+                binding.emptyTitle.text = cloudLocation?.folderName.orEmpty()
+                binding.emptyBody.setText(R.string.cloud_folder_empty)
             }
             showingGroups -> {
                 val plural = getString(
@@ -575,6 +664,22 @@ class MainActivity : BaseActivity() {
         binding.searchInput.clearFocus()
     }
 
+    private fun onSongTap(song: Song) {
+        if (showUnavailableIfNeeded(song)) return
+        val index = currentSongs.indexOfFirst { it.song.mediaId == song.mediaId }.coerceAtLeast(0)
+        play(currentSongs.map { it.song }, index)
+    }
+
+    private fun showUnavailableIfNeeded(song: Song): Boolean {
+        val reason = remoteStatus.reasonFor(song) ?: return false
+        showUnavailable(reason)
+        return true
+    }
+
+    private fun showUnavailable(reason: UnavailableReason) {
+        Snackbar.make(binding.root, reason.messageRes, Snackbar.LENGTH_SHORT).show()
+    }
+
     private fun play(songs: List<Song>, index: Int) {
         val player = controller ?: return
         if (songs.isEmpty()) return
@@ -596,20 +701,7 @@ class MainActivity : BaseActivity() {
     }
 
     private fun toMediaItem(song: Song, manual: Boolean = false): MediaItem =
-        MediaItem.Builder()
-            .setMediaId(song.mediaId.toString())
-            .setUri(song.contentUri)
-            .setMediaMetadata(
-                QueueMarkers.metadata(
-                    MediaMetadata.Builder()
-                        .setTitle(song.title)
-                        .setArtist(song.artist)
-                        .setAlbumTitle(song.album)
-                        .build(),
-                    manual,
-                ),
-            )
-            .build()
+        SongMediaItems.mediaItem(song, manual)
 
     private fun updateMiniPlayer() {
         val player = controller
@@ -667,10 +759,19 @@ class MainActivity : BaseActivity() {
         val favorite = viewModel.favoriteIds.value.contains(song.mediaId)
         popup.menu.findItem(R.id.action_favorite)?.title =
             getString(if (favorite) R.string.remove_favorite else R.string.add_favorite)
+        val streaming = song.isCloudStreaming
+        popup.menu.findItem(R.id.action_cloud_download)?.isVisible = streaming
+        popup.menu.findItem(R.id.action_search_metadata)?.isVisible = !streaming
+        popup.menu.findItem(R.id.action_edit_tags)?.isVisible = !streaming
+        popup.menu.findItem(R.id.action_delete)?.isVisible = !streaming
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.action_play -> {
-                    playFromMenu(song)
+                    if (!showUnavailableIfNeeded(song)) playFromMenu(song)
+                    true
+                }
+                R.id.action_cloud_download -> {
+                    downloadCloudSong(song)
                     true
                 }
                 R.id.action_play_next -> {
@@ -724,6 +825,11 @@ class MainActivity : BaseActivity() {
     }
 
     private fun showGroupMenu(anchor: View) {
+        val cloud = viewModel.cloudLocation.value
+        if (cloud != null) {
+            showCloudFolderMenu(anchor, cloud)
+            return
+        }
         val songs = currentSongs.map { it.song }
         if (songs.isEmpty()) return
         androidx.appcompat.widget.PopupMenu(this, anchor).apply {
@@ -746,6 +852,84 @@ class MainActivity : BaseActivity() {
                 }
             }
             show()
+        }
+    }
+
+    private fun showCloudFolderMenu(anchor: View, location: CloudLocation) {
+        val songs = currentSongs.map { it.song }
+        androidx.appcompat.widget.PopupMenu(this, anchor).apply {
+            menuInflater.inflate(R.menu.menu_cloud_folder_options, menu)
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    R.id.action_cloud_play_folder -> {
+                        if (songs.isEmpty()) {
+                            Snackbar.make(binding.root, R.string.group_no_songs, Snackbar.LENGTH_SHORT).show()
+                        } else {
+                            play(songs, 0)
+                        }
+                        true
+                    }
+                    R.id.action_cloud_add_queue -> {
+                        if (songs.isEmpty()) {
+                            Snackbar.make(binding.root, R.string.group_no_songs, Snackbar.LENGTH_SHORT).show()
+                        } else {
+                            addAllToQueue(songs)
+                        }
+                        true
+                    }
+                    R.id.action_cloud_download_folder -> {
+                        downloadCloudFolder(location)
+                        true
+                    }
+                    else -> false
+                }
+            }
+            show()
+        }
+    }
+
+    private fun downloadCloudSong(song: Song) {
+        if (!song.isCloudStreaming) return
+        if (!remoteStatus.isCloudDownloadAllowed()) {
+            val message = if (!remoteStatus.cloudReady) {
+                R.string.cloud_download_requires_ready
+            } else {
+                R.string.cloud_download_cancelled_offline
+            }
+            Snackbar.make(binding.root, message, Snackbar.LENGTH_SHORT).show()
+            return
+        }
+        CloudDownloadService.enqueueSong(this, song.mediaId)
+        Snackbar.make(binding.root, R.string.cloud_download_started, Snackbar.LENGTH_SHORT).show()
+    }
+
+    private fun downloadCloudFolder(location: CloudLocation) {
+        if (!remoteStatus.isCloudDownloadAllowed()) {
+            val message = if (!remoteStatus.cloudReady) {
+                R.string.cloud_download_requires_ready
+            } else {
+                R.string.cloud_download_cancelled_offline
+            }
+            Snackbar.make(binding.root, message, Snackbar.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch {
+            val targets = withContext(Dispatchers.IO) {
+                (application as MusiclyApp).cloudRepository.streamingTargets(
+                    location.linkId,
+                    location.folderId,
+                )
+            }
+            if (targets.isEmpty()) {
+                Snackbar.make(binding.root, R.string.cloud_download_nothing, Snackbar.LENGTH_SHORT).show()
+            } else {
+                CloudDownloadService.enqueueFolder(this@MainActivity, location.linkId, location.folderId)
+                Snackbar.make(
+                    binding.root,
+                    getString(R.string.cloud_download_folder_started, targets.size),
+                    Snackbar.LENGTH_SHORT,
+                ).show()
+            }
         }
     }
 
@@ -974,14 +1158,18 @@ class MainActivity : BaseActivity() {
     }
 
     private fun showFileInfoDialog(song: Song) {
-        val path = song.filePath
-        val file = path?.let { java.io.File(it) }
+        val path = song.filePath ?: song.remotePath
+        val file = song.filePath?.let { java.io.File(it) }
         val format = path?.substringAfterLast('.', "")?.takeIf { it.isNotBlank() }?.uppercase()
-        val size = file?.takeIf { it.exists() }?.let {
-            Formatter.formatShortFileSize(this, it.length())
+        val size = when {
+            file?.takeIf { it.exists() } != null ->
+                Formatter.formatShortFileSize(this, file.length())
+            song.sizeBytes > 0L -> Formatter.formatShortFileSize(this, song.sizeBytes)
+            else -> null
         }
         val formatAndSize = listOfNotNull(format, size).joinToString(" · ").ifBlank { "—" }
         val location = when {
+            song.isCloudStreaming -> getString(R.string.cloud_drive_label)
             path == null -> "—"
             path.startsWith("/storage/emulated") || path.startsWith("/sdcard/") ->
                 getString(R.string.storage_internal)
@@ -1146,8 +1334,20 @@ class MainActivity : BaseActivity() {
             }
             updateMiniPlayer()
         }
-        viewModel.scan()
-        Snackbar.make(binding.root, R.string.song_deleted, Snackbar.LENGTH_SHORT).show()
+        if (song.isCloudDownloaded) {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        (application as MusiclyApp).cloudRepository.deleteDownloadedCopy(song)
+                    }
+                }
+                viewModel.scan()
+                Snackbar.make(binding.root, R.string.song_deleted, Snackbar.LENGTH_SHORT).show()
+            }
+        } else {
+            viewModel.scan()
+            Snackbar.make(binding.root, R.string.song_deleted, Snackbar.LENGTH_SHORT).show()
+        }
     }
 
 }

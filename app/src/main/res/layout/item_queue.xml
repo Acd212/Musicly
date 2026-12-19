@@ -52,6 +52,17 @@
             android:textColor="?attr/colorOnSurfaceVariant" />
     </LinearLayout>
 
+    <ImageView
+        android:id="@+id/queueCloud"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_marginStart="4dp"
+        android:contentDescription="@string/cloud_item_streaming_badge"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_cloud"
+        android:visibility="gone"
+        app:tint="?attr/colorPrimary" />
+
     <ImageButton
         android:id="@+id/queueDownload"
         android:layout_width="44dp"

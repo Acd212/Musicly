@@ -19,8 +19,12 @@ object QueueMarkers {
         item.mediaMetadata.extras?.getBoolean(KEY_MANUAL) == true
 
     /** Copia los metadatos añadiendo la marca manual si hace falta. */
-    fun metadata(metadata: MediaMetadata, manual: Boolean): MediaMetadata =
-        if (!manual) metadata else metadata.buildUpon().setExtras(manualExtras()).build()
+    fun metadata(metadata: MediaMetadata, manual: Boolean): MediaMetadata {
+        if (!manual) return metadata
+        val extras = metadata.extras?.let { android.os.Bundle(it) } ?: Bundle()
+        extras.putBoolean(KEY_MANUAL, true)
+        return metadata.buildUpon().setExtras(extras).build()
+    }
 
     /** Marca un elemento existente como añadido a mano a la cola. */
     fun markManual(item: MediaItem): MediaItem =

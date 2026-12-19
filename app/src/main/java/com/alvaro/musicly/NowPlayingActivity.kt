@@ -23,7 +23,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -32,6 +31,8 @@ import coil.Coil
 import coil.load
 import coil.request.ImageRequest
 import com.alvaro.musicly.data.metadata.AlbumArtLoader
+import com.alvaro.musicly.data.cloud.CloudDownloadService
+import com.alvaro.musicly.data.cloud.RemoteStatus
 import com.alvaro.musicly.data.download.DownloadFormat
 import com.alvaro.musicly.data.local.AppSettings
 import com.alvaro.musicly.data.youtube.YouTubeVideo
@@ -39,9 +40,14 @@ import com.alvaro.musicly.databinding.ActivityNowPlayingBinding
 import com.alvaro.musicly.databinding.DialogDownloadBinding
 import com.alvaro.musicly.databinding.DialogLyricsBinding
 import com.alvaro.musicly.playback.PlaybackService
+import com.alvaro.musicly.playback.PlaybackPlanner
+import com.alvaro.musicly.playback.QueueMarkers
+import com.alvaro.musicly.playback.SongMediaItems
+import com.alvaro.musicly.ui.queue.QueueEditor
 import com.alvaro.musicly.ui.nowplaying.NowPlayingViewModel
 import com.alvaro.musicly.util.formatDuration
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,6 +64,7 @@ class NowPlayingActivity : BaseActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var currentSongId: Long? = null
+    private var remoteStatus: RemoteStatus = RemoteStatus.Empty
     private var coverJob: Job? = null
     private var blurJob: Job? = null
     private val blurCache = object : LruCache<String, Bitmap>(4) {}
@@ -83,8 +90,12 @@ class NowPlayingActivity : BaseActivity() {
         override fun onRepeatModeChanged(repeatMode: Int) = updateModes()
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = updateModes()
         override fun onPlayerError(error: PlaybackException) {
-            Toast.makeText(this@NowPlayingActivity, R.string.youtube_error_playback, Toast.LENGTH_LONG)
-                .show()
+            val message = if (controller?.currentMediaItem?.let(SongMediaItems::isCloudStreaming) == true) {
+                R.string.cloud_unavailable_error
+            } else {
+                R.string.youtube_error_playback
+            }
+            Toast.makeText(this@NowPlayingActivity, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -141,7 +152,18 @@ class NowPlayingActivity : BaseActivity() {
                     val player = controller
                     val mediaItem = player?.currentMediaItem
                     if (player != null && mediaItem != null) {
-                        player.addMediaItem(mediaItem)
+                        if (player.shuffleModeEnabled) {
+                            player.shuffleModeEnabled = false
+                            Toast.makeText(
+                                this,
+                                R.string.shuffle_off_for_queue,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                        QueueEditor.addManual(
+                            player,
+                            listOf(QueueMarkers.markManual(mediaItem)),
+                        )
                         if (player.playbackState == Player.STATE_IDLE) player.prepare()
                         Toast.makeText(this, R.string.song_added_to_queue, Toast.LENGTH_SHORT).show()
                     }
@@ -196,6 +218,7 @@ class NowPlayingActivity : BaseActivity() {
         }
 
         observeFavorites()
+        observeRemoteStatus()
         connectController()
         observeProgress()
     }
@@ -252,6 +275,16 @@ class NowPlayingActivity : BaseActivity() {
         }
     }
 
+    private fun observeRemoteStatus() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                (application as MusiclyApp).remoteStatus.collect { status ->
+                    remoteStatus = status
+                }
+            }
+        }
+    }
+
     private fun bindCurrent() {
         val player = controller ?: return
         val item = player.currentMediaItem ?: return
@@ -259,11 +292,14 @@ class NowPlayingActivity : BaseActivity() {
         currentSongId = item.mediaId.toLongOrNull()
         val isLocal = currentSongId != null
         val isYouTube = item.mediaId.startsWith("yt:")
+        val isCloud = SongMediaItems.isCloudStreaming(item)
+        // Las pistas en streaming de Drive son de solo lectura.
+        val editable = isLocal && !isCloud
         binding.toolbar.menu.findItem(R.id.action_favorite)?.isVisible = isLocal
-        binding.toolbar.menu.findItem(R.id.action_lyrics)?.isVisible = isLocal
-        binding.toolbar.menu.findItem(R.id.action_edit_tags)?.isVisible = isLocal
-        binding.toolbar.menu.findItem(R.id.action_search_metadata)?.isVisible = isLocal
-        binding.toolbar.menu.findItem(R.id.action_download)?.isVisible = isYouTube
+        binding.toolbar.menu.findItem(R.id.action_lyrics)?.isVisible = editable
+        binding.toolbar.menu.findItem(R.id.action_edit_tags)?.isVisible = editable
+        binding.toolbar.menu.findItem(R.id.action_search_metadata)?.isVisible = editable
+        binding.toolbar.menu.findItem(R.id.action_download)?.isVisible = isYouTube || isCloud
         binding.npTitle.text = item.mediaMetadata.title
         binding.npArtist.text = item.mediaMetadata.artist
         binding.npAlbum.text = item.mediaMetadata.albumTitle
@@ -290,7 +326,7 @@ class NowPlayingActivity : BaseActivity() {
         val artworkUri = item.mediaMetadata.artworkUri?.toString()
         coverJob?.cancel()
 
-        if (mediaId != null && uri != null) {
+        if (mediaId != null && uri != null && !SongMediaItems.isCloudStreaming(item)) {
             coverJob = lifecycleScope.launch {
                 val bitmap = albumArtLoader.load(mediaId, uri)
                 if (bitmap != null) {
@@ -362,7 +398,7 @@ class NowPlayingActivity : BaseActivity() {
     private suspend fun coverBitmap(item: MediaItem): Bitmap? {
         val mediaId = item.mediaId.toLongOrNull()
         val uri = item.localConfiguration?.uri?.toString()
-        if (mediaId != null && uri != null) {
+        if (mediaId != null && uri != null && !SongMediaItems.isCloudStreaming(item)) {
             return albumArtLoader.load(mediaId, uri)
         }
         val artwork = item.mediaMetadata.artworkUri?.toString() ?: return null
@@ -452,6 +488,24 @@ class NowPlayingActivity : BaseActivity() {
 
     private fun onDownloadCurrent() {
         val item = controller?.currentMediaItem ?: return
+        if (SongMediaItems.isCloudStreaming(item)) {
+            if (!remoteStatus.isCloudDownloadAllowed()) {
+                Toast.makeText(
+                    this,
+                    if (remoteStatus.online) {
+                        R.string.cloud_download_requires_ready
+                    } else {
+                        R.string.cloud_download_cancelled_offline
+                    },
+                    Toast.LENGTH_LONG,
+                ).show()
+                return
+            }
+            val songId = item.mediaId.toLongOrNull() ?: return
+            CloudDownloadService.enqueueSong(this, songId)
+            Toast.makeText(this, R.string.cloud_download_started, Toast.LENGTH_SHORT).show()
+            return
+        }
         if (!item.mediaId.startsWith("yt:")) return
         val videoId = item.mediaId.removePrefix("yt:")
         val video = YouTubeVideo(
@@ -567,20 +621,32 @@ class NowPlayingActivity : BaseActivity() {
         val songs = viewModel.allSongs()
         val index = songs.indexOfFirst { it.mediaId == currentId }
         if (index < 0) return
-        val target = (index + offset).coerceIn(0, songs.lastIndex)
+        val repeatAll = player.repeatMode != Player.REPEAT_MODE_OFF
+        val next: (Int) -> Int = { i ->
+            val raw = i + offset
+            when {
+                raw in songs.indices -> raw
+                repeatAll -> if (offset > 0) 0 else songs.lastIndex
+                else -> PlaybackPlanner.NO_INDEX
+            }
+        }
+        val available: (Int) -> Boolean = { i ->
+            val song = songs[i]
+            remoteStatus.isVisibleInLibrary(song) && remoteStatus.reasonFor(song) == null
+        }
+        // Salta direccionalmente las no disponibles con tope de un ciclo completo.
+        val target = PlaybackPlanner.findAvailable(index, songs.size, next, available)
+        if (target == null) {
+            Snackbar.make(
+                binding.root,
+                R.string.playback_no_available_offline,
+                Snackbar.LENGTH_LONG,
+            ).show()
+            return
+        }
         if (target == index) return
         val song = songs[target]
-        val item = MediaItem.Builder()
-            .setMediaId(song.mediaId.toString())
-            .setUri(song.contentUri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(song.title)
-                    .setArtist(song.artist)
-                    .setAlbumTitle(song.album)
-                    .build(),
-            )
-            .build()
+        val item = SongMediaItems.mediaItem(song)
         val currentIndex = player.currentMediaItemIndex
         val existing = (0 until player.mediaItemCount).firstOrNull { i ->
             player.getMediaItemAt(i).mediaId == song.mediaId.toString() &&

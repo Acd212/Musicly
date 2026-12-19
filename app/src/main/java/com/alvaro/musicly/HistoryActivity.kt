@@ -9,16 +9,18 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.alvaro.musicly.data.cloud.RemoteStatus
+import com.alvaro.musicly.data.local.HistoryEntry
 import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.databinding.ActivityHistoryBinding
 import com.alvaro.musicly.playback.PlaybackService
+import com.alvaro.musicly.playback.SongMediaItems
 import com.alvaro.musicly.ui.history.HistoryAdapter
 import com.alvaro.musicly.ui.history.HistoryViewModel
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.launch
 
@@ -30,6 +32,8 @@ class HistoryActivity : BaseActivity() {
     private lateinit var adapter: HistoryAdapter
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
+    private var remoteStatus: RemoteStatus = RemoteStatus.Empty
+    private var historyEntries: List<HistoryEntry> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,13 +57,27 @@ class HistoryActivity : BaseActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.history.collect { entries ->
-                    adapter.submitList(entries)
-                    binding.emptyHistory.visibility =
-                        if (entries.isEmpty()) View.VISIBLE else View.GONE
+                launch {
+                    viewModel.history.collect { entries ->
+                        historyEntries = entries
+                        renderHistory()
+                    }
+                }
+                launch {
+                    (application as MusiclyApp).remoteStatus.collect { status ->
+                        remoteStatus = status
+                        adapter.setRemoteStatus(status)
+                        renderHistory()
+                    }
                 }
             }
         }
+    }
+
+    private fun renderHistory() {
+        val visible = historyEntries.filter { remoteStatus.isVisibleInLibrary(it.song) }
+        adapter.submitList(visible)
+        binding.emptyHistory.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun confirmClear() {
@@ -80,18 +98,13 @@ class HistoryActivity : BaseActivity() {
     }
 
     private fun play(song: Song) {
+        val reason = remoteStatus.reasonFor(song)
+        if (reason != null) {
+            Snackbar.make(binding.root, reason.messageRes, Snackbar.LENGTH_SHORT).show()
+            return
+        }
         val player = controller ?: return
-        val item = MediaItem.Builder()
-            .setMediaId(song.mediaId.toString())
-            .setUri(song.contentUri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(song.title)
-                    .setArtist(song.artist)
-                    .setAlbumTitle(song.album)
-                    .build(),
-            )
-            .build()
+        val item = SongMediaItems.mediaItem(song)
         player.setMediaItem(item)
         player.prepare()
         player.play()

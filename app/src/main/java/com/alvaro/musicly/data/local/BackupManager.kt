@@ -75,7 +75,7 @@ class BackupManager(
 
         private const val SUPPORTED_VERSION = 1
         private const val MIN_DB_VERSION = 3
-        private const val MAX_DB_VERSION = 7
+        private const val MAX_DB_VERSION = 8
         private const val MAX_ZIP_BYTES = 256 * MB
         private const val MAX_ENTRY_BYTES = 512 * MB
         private const val MAX_PREFS_BYTES = 1 * MB
@@ -90,6 +90,9 @@ class BackupManager(
             "songs", "favorites", "play_events", "queue_items", "queue_state",
             "playlists", "playlist_songs", "playlist_youtube", "downloads",
         )
+
+        /** Tablas añadidas en la versión 8 (Nube de Google Drive). */
+        private val CLOUD_TABLES = setOf("cloud_links", "cloud_folders")
 
         private enum class PrefType { BOOLEAN, INT, STRING }
 
@@ -332,6 +335,16 @@ class BackupManager(
                         arrayOf(table),
                     ).use { cursor ->
                         if (!cursor.moveToFirst()) error("Falta la tabla $table en la copia")
+                    }
+                }
+                if (version >= 8) {
+                    CLOUD_TABLES.forEach { table ->
+                        db.rawQuery(
+                            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                            arrayOf(table),
+                        ).use { cursor ->
+                            if (!cursor.moveToFirst()) error("Falta la tabla $table en la copia")
+                        }
                     }
                 }
                 return version

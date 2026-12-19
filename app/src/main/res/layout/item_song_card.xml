@@ -59,6 +59,20 @@
                 app:tint="?attr/colorPrimary" />
 
             <ImageView
+                android:id="@+id/cardCloud"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_gravity="top|end"
+                android:layout_margin="6dp"
+                android:background="@drawable/bg_cover_placeholder_round"
+                android:contentDescription="@string/cloud_item_streaming_badge"
+                android:importantForAccessibility="no"
+                android:padding="4dp"
+                android:src="@drawable/ic_cloud"
+                android:visibility="gone"
+                app:tint="?attr/colorPrimary" />
+
+            <ImageView
                 android:id="@+id/cardCurrent"
                 android:layout_width="26dp"
                 android:layout_height="26dp"

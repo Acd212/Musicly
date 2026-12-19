@@ -9,6 +9,7 @@ import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.youtube.YouTubeAudio
 import com.alvaro.musicly.data.youtube.YouTubeRepository
 import com.alvaro.musicly.data.youtube.YouTubeVideo
+import com.alvaro.musicly.playback.SongMediaItems
 
 /** Convierte una lista de reproducción en elementos del reproductor. */
 object PlaylistMediaItems {
@@ -43,18 +44,7 @@ object PlaylistMediaItems {
         return Result(items, skipped)
     }
 
-    fun localMediaItem(song: Song): MediaItem =
-        MediaItem.Builder()
-            .setMediaId(song.mediaId.toString())
-            .setUri(song.contentUri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(song.title)
-                    .setArtist(song.artist)
-                    .setAlbumTitle(song.album)
-                    .build(),
-            )
-            .build()
+    fun localMediaItem(song: Song): MediaItem = SongMediaItems.mediaItem(song)
 
     fun youTubeMediaItem(item: PlaylistYouTubeItem, audio: YouTubeAudio): MediaItem =
         MediaItem.Builder()

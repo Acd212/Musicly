@@ -57,12 +57,13 @@ class GroupAdapter(
             binding.groupSubtitle.visibility =
                 if (entry.subtitle.isBlank()) View.GONE else View.VISIBLE
             binding.groupCount.text = entry.count.toString()
+            binding.groupCloud.visibility = if (entry.hasCloud) View.VISIBLE else View.GONE
             binding.root.setOnClickListener { onClick(entry) }
 
             coverJob?.cancel()
             val coverSong = entry.coverSong ?: return
             coverJob = scope.launch {
-                val bitmap = albumArtLoader.load(coverSong.mediaId, coverSong.contentUri)
+                val bitmap = albumArtLoader.load(coverSong)
                 if (boundKey == entry.key && bitmap != null) {
                     binding.groupCover.setImageBitmap(bitmap)
                     binding.groupCover.visibility = View.VISIBLE

@@ -5,6 +5,7 @@ import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import com.alvaro.musicly.R
+import com.alvaro.musicly.data.cloud.RemoteStatus
 import com.alvaro.musicly.data.local.PlaylistEntry
 import com.alvaro.musicly.databinding.ItemPlaylistSongBinding
 import com.alvaro.musicly.util.formatDuration
@@ -22,6 +23,13 @@ class PlaylistEntryAdapter(
     private val items = mutableListOf<PlaylistEntry>()
     private var currentMediaKey: String? = null
     private var isPlaying: Boolean = false
+    private var remoteStatus: RemoteStatus = RemoteStatus.Empty
+
+    fun setRemoteStatus(status: RemoteStatus) {
+        if (remoteStatus == status) return
+        remoteStatus = status
+        notifyDataSetChanged()
+    }
 
     fun submit(newItems: List<PlaylistEntry>) {
         if (items == newItems) return
@@ -88,27 +96,55 @@ class PlaylistEntryAdapter(
             } else {
                 binding.songCurrent.contentDescription = null
             }
+            var reason: com.alvaro.musicly.data.cloud.UnavailableReason? = null
             when (entry) {
                 is PlaylistEntry.Local -> {
                     val song = entry.song
+                    reason = remoteStatus.reasonFor(song)
                     binding.songTitle.text = song.title
-                    binding.songSubtitle.text = "${song.artist} · ${song.album}"
+                    binding.songSubtitle.text = buildString {
+                        append("${song.artist} · ${song.album}")
+                        reason?.let { append(" · ").append(context.getString(it.messageRes)) }
+                    }
                     binding.songDuration.text = formatDuration(song.durationMs)
+                    val showCloud = song.isCloudStreaming || song.showCloudIcon
+                    binding.songCloud.visibility =
+                        if (showCloud) android.view.View.VISIBLE else android.view.View.GONE
+                    if (showCloud) {
+                        binding.songCloud.setImageResource(
+                            if (reason != null) R.drawable.ic_cloud_off else R.drawable.ic_cloud,
+                        )
+                        binding.songCloud.contentDescription = reason?.let {
+                            context.getString(it.messageRes)
+                        } ?: context.getString(R.string.cloud_item_streaming_badge)
+                    }
                 }
                 is PlaylistEntry.YouTube -> {
                     val item = entry.item
+                    reason = if (remoteStatus.online) {
+                        null
+                    } else {
+                        com.alvaro.musicly.data.cloud.UnavailableReason.OFFLINE
+                    }
                     binding.songTitle.text = item.title
-                    binding.songSubtitle.text = context.getString(
-                        R.string.playlist_youtube_subtitle,
-                        item.uploader.ifBlank { context.getString(R.string.youtube_title) },
-                    )
+                    binding.songSubtitle.text = buildString {
+                        append(
+                            context.getString(
+                                R.string.playlist_youtube_subtitle,
+                                item.uploader.ifBlank { context.getString(R.string.youtube_title) },
+                            ),
+                        )
+                        reason?.let { append(" · ").append(context.getString(it.messageRes)) }
+                    }
                     binding.songDuration.text = if (item.durationSeconds > 0) {
                         formatDuration(item.durationSeconds * 1000)
                     } else {
                         ""
                     }
+                    binding.songCloud.visibility = android.view.View.GONE
                 }
             }
+            binding.root.alpha = if (reason != null) 0.4f else 1f
             binding.songDrag.visibility = android.view.View.VISIBLE
             binding.songRemove.setOnClickListener { onRemove(entry) }
             binding.root.setOnClickListener { onClick(entry) }

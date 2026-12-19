@@ -7,6 +7,7 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.alvaro.musicly.R
+import com.alvaro.musicly.data.cloud.RemoteStatus
 import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.metadata.AlbumArtLoader
 import com.alvaro.musicly.databinding.ItemSongBinding
@@ -26,6 +27,14 @@ class SongAdapter(
 
     private var currentMediaKey: String? = null
     private var isPlaying: Boolean = false
+    private var remoteStatus: RemoteStatus = RemoteStatus.Empty
+
+    /** Actualiza el atenuado/indicador de pistas remotas sin cambiar el orden. */
+    fun setRemoteStatus(status: RemoteStatus) {
+        if (remoteStatus == status) return
+        remoteStatus = status
+        notifyDataSetChanged()
+    }
 
     /** Marca la canción actual del reproductor (marco + icono de reproducción/pausa). */
     fun setNowPlaying(mediaKey: String?, isPlaying: Boolean) {
@@ -94,13 +103,32 @@ class SongAdapter(
                 if (isCurrent) com.google.android.material.R.attr.colorOnSecondaryContainer
                 else com.google.android.material.R.attr.colorOnSurfaceVariant,
             )
+            val reason = remoteStatus.reasonFor(song)
+            val unavailable = reason != null
+            binding.root.alpha = if (unavailable) 0.45f else 1f
             binding.songTitle.text = song.title
             binding.songTitle.setTextColor(titleColor)
-            binding.songSubtitle.text = "${song.artist} · ${song.album}"
+            binding.songSubtitle.text = buildString {
+                append(song.artist).append(" · ").append(song.album)
+                if (reason != null) {
+                    append(" · ").append(binding.root.context.getString(reason.messageRes))
+                }
+            }
             binding.songSubtitle.setTextColor(secondaryColor)
+            val showCloud = song.showCloudIcon || unavailable
+            binding.songCloud.visibility = if (showCloud) View.VISIBLE else View.GONE
+            if (showCloud) {
+                binding.songCloud.setImageResource(
+                    if (unavailable) R.drawable.ic_cloud_off else R.drawable.ic_cloud,
+                )
+                binding.songCloud.contentDescription = reason?.let {
+                    binding.root.context.getString(it.messageRes)
+                } ?: binding.root.context.getString(R.string.cloud_item_streaming_badge)
+            }
             binding.songDuration.text = formatDuration(song.durationMs)
             binding.songDuration.setTextColor(secondaryColor)
             binding.songMore.imageTintList = android.content.res.ColorStateList.valueOf(secondaryColor)
+            binding.songFavorite.alpha = if (unavailable) 0.5f else 1f
             binding.songFavorite.setImageResource(
                 if (item.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
             )
@@ -116,7 +144,7 @@ class SongAdapter(
             binding.songCoverFallback.visibility = View.VISIBLE
             coverJob?.cancel()
             coverJob = scope.launch {
-                val bitmap = albumArtLoader.load(song.mediaId, song.contentUri)
+                val bitmap = albumArtLoader.load(song)
                 if (boundMediaId == song.mediaId) {
                     if (bitmap != null) {
                         binding.songCover.setImageBitmap(bitmap)

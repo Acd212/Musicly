@@ -13,10 +13,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.alvaro.musicly.data.cloud.CloudException
 import com.alvaro.musicly.data.local.AllFilesAccess
 import com.alvaro.musicly.data.local.AppSettings
 import com.alvaro.musicly.data.local.BackupManager
+import com.alvaro.musicly.data.local.CloudLink
 import com.alvaro.musicly.data.local.MusicFolders
 import com.alvaro.musicly.data.local.StorageAccess
 import com.alvaro.musicly.data.metadata.LyricsRepository
@@ -25,6 +29,7 @@ import com.alvaro.musicly.data.update.UpdateChecker
 import com.alvaro.musicly.data.update.UpdateInfo
 import com.alvaro.musicly.databinding.ActivitySettingsBinding
 import com.alvaro.musicly.databinding.DialogLyricsBinding
+import com.alvaro.musicly.databinding.ItemSettingsCloudLinkBinding
 import com.alvaro.musicly.databinding.ItemSettingsFolderBinding
 import com.alvaro.musicly.playback.PlaybackService
 import com.alvaro.musicly.ui.common.ThemeAccent
@@ -51,6 +56,8 @@ class SettingsActivity : BaseActivity() {
 
     private val storageAccess by lazy { StorageAccess(this) }
     private var pendingDownloadSd = false
+    private var cloudBusy = false
+    private var cloudLinks: List<CloudLink> = emptyList()
 
     private val folderPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -141,6 +148,18 @@ class SettingsActivity : BaseActivity() {
         renderFolders()
         renderDownloadSettings()
         renderAllFilesAccess()
+        binding.cloudEnabledSwitch.setOnCheckedChangeListener { _, checked ->
+            val settings = app.cloudSettings
+            if (settings.isEnabled == checked) return@setOnCheckedChangeListener
+            settings.isEnabled = checked
+            renderCloud()
+            if (checked) syncAllCloud(showToast = false)
+        }
+        binding.cloudKeySave.setOnClickListener { saveCloudKey() }
+        binding.cloudAddLinkButton.setOnClickListener { addCloudLink() }
+        binding.cloudSyncAllButton.setOnClickListener { syncAllCloud(showToast = true) }
+        observeCloudLinks()
+        renderCloud()
     }
 
     override fun onResume() {
@@ -224,6 +243,237 @@ class SettingsActivity : BaseActivity() {
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
         }
+    }
+
+    private fun observeCloudLinks() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.cloudRepository.links.collect { links ->
+                    cloudLinks = links
+                    renderCloudLinks(links)
+                }
+            }
+        }
+    }
+
+    private fun renderCloud() {
+        val settings = app.cloudSettings
+        val enabled = settings.isEnabled
+        val hasKey = settings.apiKey.isNotBlank()
+        if (binding.cloudEnabledSwitch.isChecked != enabled) {
+            binding.cloudEnabledSwitch.isChecked = enabled
+        }
+        binding.cloudKeySection.visibility = if (enabled) View.VISIBLE else View.GONE
+        binding.cloudLinksSection.visibility =
+            if (enabled && hasKey) View.VISIBLE else View.GONE
+        binding.cloudApiKeyLayout.isEnabled = enabled && !cloudBusy
+        binding.cloudKeySave.isEnabled = enabled && !cloudBusy
+        binding.cloudKeyStatus.text = if (hasKey) {
+            getString(R.string.settings_cloud_key_saved_masked)
+        } else {
+            getString(R.string.settings_cloud_not_ready)
+        }
+        binding.cloudAddLinkLayout.isEnabled = !cloudBusy
+        binding.cloudAddLinkButton.isEnabled = !cloudBusy
+        binding.cloudSyncAllButton.isEnabled = !cloudBusy && cloudLinks.isNotEmpty()
+        binding.cloudBusyText.visibility = if (cloudBusy) View.VISIBLE else View.GONE
+        for (index in 0 until binding.cloudLinkList.childCount) {
+            val row = binding.cloudLinkList.getChildAt(index)
+            row.findViewById<View>(R.id.cloudLinkSync)?.isEnabled = !cloudBusy
+            row.findViewById<View>(R.id.cloudLinkUnlink)?.isEnabled = !cloudBusy
+        }
+    }
+
+    private fun renderCloudLinks(links: List<CloudLink>) {
+        val container = binding.cloudLinkList
+        container.removeAllViews()
+        binding.cloudEmptyLinks.visibility = if (links.isEmpty()) View.VISIBLE else View.GONE
+        binding.cloudSyncAllButton.isEnabled = !cloudBusy && links.isNotEmpty()
+        if (links.isEmpty()) return
+        val dateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+        for (link in links) {
+            val row = ItemSettingsCloudLinkBinding.inflate(
+                layoutInflater,
+                container,
+                false,
+            )
+            row.cloudLinkName.text = link.name
+            val status = when {
+                link.lastError != null -> getString(
+                    R.string.settings_cloud_link_error,
+                    cloudKindNameMessage(link.lastError),
+                )
+                link.lastSyncAt > 0L -> getString(
+                    R.string.settings_cloud_link_status,
+                    dateFormat.format(Date(link.lastSyncAt)),
+                )
+                else -> getString(R.string.settings_cloud_link_never_synced)
+            }
+            row.cloudLinkStatus.text = status
+            row.cloudLinkSync.isEnabled = !cloudBusy
+            row.cloudLinkUnlink.isEnabled = !cloudBusy
+            row.cloudLinkSync.contentDescription =
+                "${getString(R.string.settings_cloud_link_sync)} ${link.name}"
+            row.cloudLinkUnlink.contentDescription =
+                "${getString(R.string.settings_cloud_link_unlink)} ${link.name}"
+            row.cloudLinkSync.setOnClickListener { syncCloudLink(link) }
+            row.cloudLinkUnlink.setOnClickListener { confirmUnlinkCloud(link) }
+            container.addView(row.root)
+        }
+    }
+
+    private fun syncCloudLink(link: CloudLink) {
+        if (!checkCloudReadyForNetwork()) return
+        launchCloudOperation {
+            val count = app.cloudRepository.syncLink(link.linkId)
+            Toast.makeText(
+                this@SettingsActivity,
+                getString(R.string.cloud_sync_done, count),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    private fun syncAllCloud(showToast: Boolean) {
+        if (!app.cloudSettings.isReady) {
+            if (showToast) {
+                Toast.makeText(this, R.string.settings_cloud_not_ready, Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        if (!app.networkMonitor.isOnlineNow) {
+            if (showToast) {
+                Toast.makeText(this, R.string.cloud_error_offline, Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        launchCloudOperation {
+            app.cloudRepository.syncAll()
+            if (showToast) {
+                Toast.makeText(
+                    this@SettingsActivity,
+                    R.string.settings_cloud_link_synced,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    private fun addCloudLink() {
+        val input = binding.cloudAddLinkInput.text?.toString().orEmpty().trim()
+        if (input.isEmpty()) {
+            Toast.makeText(this, R.string.settings_cloud_link_required, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!checkCloudReadyForNetwork()) return
+        launchCloudOperation {
+            app.cloudRepository.addLink(input)
+            binding.cloudAddLinkInput.text?.clear()
+            Toast.makeText(
+                this@SettingsActivity,
+                R.string.settings_cloud_link_added,
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    private fun confirmUnlinkCloud(link: CloudLink) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_cloud_link_unlink_title)
+            .setMessage(R.string.settings_cloud_link_unlink_message)
+            .setPositiveButton(R.string.settings_cloud_link_unlink) { _, _ ->
+                launchCloudOperation {
+                    app.cloudRepository.unlink(link.linkId)
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        R.string.settings_cloud_link_unlinked,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun saveCloudKey() {
+        val key = binding.cloudApiKeyInput.text?.toString().orEmpty().trim()
+        if (key.isEmpty()) {
+            Toast.makeText(this, R.string.settings_cloud_key_required, Toast.LENGTH_LONG).show()
+            return
+        }
+        app.cloudSettings.apiKey = key
+        binding.cloudApiKeyInput.text?.clear()
+        renderCloud()
+        Toast.makeText(this, R.string.settings_cloud_key_saved, Toast.LENGTH_SHORT).show()
+        if (app.cloudSettings.isEnabled && app.networkMonitor.isOnlineNow) {
+            syncAllCloud(showToast = false)
+        }
+    }
+
+    private fun checkCloudReadyForNetwork(): Boolean {
+        if (!app.cloudSettings.isReady) {
+            Toast.makeText(this, R.string.settings_cloud_not_ready, Toast.LENGTH_LONG).show()
+            return false
+        }
+        if (!app.networkMonitor.isOnlineNow) {
+            Toast.makeText(this, R.string.cloud_error_offline, Toast.LENGTH_LONG).show()
+            return false
+        }
+        return true
+    }
+
+    private fun launchCloudOperation(block: suspend () -> Unit) {
+        if (cloudBusy) return
+        cloudBusy = true
+        renderCloud()
+        lifecycleScope.launch {
+            try {
+                block()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@SettingsActivity,
+                    cloudErrorMessage(e),
+                    Toast.LENGTH_LONG,
+                ).show()
+            } finally {
+                cloudBusy = false
+                renderCloud()
+            }
+        }
+    }
+
+    private fun cloudErrorMessage(error: Throwable): String {
+        val kind = (error as? CloudException)?.kind
+            ?: return getString(R.string.cloud_error_generic)
+        return getString(
+            when (kind) {
+                CloudException.Kind.NOT_CONFIGURED -> R.string.cloud_error_not_configured
+                CloudException.Kind.INVALID_KEY -> R.string.cloud_error_invalid_key
+                CloudException.Kind.NOT_PUBLIC_OR_MISSING -> R.string.cloud_error_not_public
+                CloudException.Kind.QUOTA -> R.string.cloud_error_quota
+                CloudException.Kind.OFFLINE -> R.string.cloud_error_offline
+                CloudException.Kind.INVALID_LINK -> R.string.cloud_error_invalid_link
+                CloudException.Kind.ALREADY_LINKED -> R.string.cloud_error_already_linked
+                CloudException.Kind.DOWNLOAD_FAILED -> R.string.cloud_error_generic
+            },
+        )
+    }
+
+    private fun cloudKindNameMessage(name: String?): String {
+        val kind = runCatching { CloudException.Kind.valueOf(name.orEmpty()) }.getOrNull()
+            ?: return getString(R.string.cloud_error_generic)
+        return getString(
+            when (kind) {
+                CloudException.Kind.NOT_CONFIGURED -> R.string.cloud_error_not_configured
+                CloudException.Kind.INVALID_KEY -> R.string.cloud_error_invalid_key
+                CloudException.Kind.NOT_PUBLIC_OR_MISSING -> R.string.cloud_error_not_public
+                CloudException.Kind.QUOTA -> R.string.cloud_error_quota
+                CloudException.Kind.OFFLINE -> R.string.cloud_error_offline
+                CloudException.Kind.INVALID_LINK -> R.string.cloud_error_invalid_link
+                CloudException.Kind.ALREADY_LINKED -> R.string.cloud_error_already_linked
+                CloudException.Kind.DOWNLOAD_FAILED -> R.string.cloud_error_generic
+            },
+        )
     }
 
     private fun renderAllFilesAccess() {

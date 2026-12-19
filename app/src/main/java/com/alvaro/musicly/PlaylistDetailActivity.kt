@@ -13,6 +13,7 @@ import androidx.media3.session.MediaController
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.alvaro.musicly.data.cloud.RemoteStatus
 import com.alvaro.musicly.data.local.PlaylistEntry
 import com.alvaro.musicly.data.local.PlaylistYouTubeItem
 import com.alvaro.musicly.data.local.PlaylistSongEntry
@@ -45,6 +46,7 @@ class PlaylistDetailActivity : BaseActivity() {
     private val controller: MediaController? get() = miniPlayer.controller
     private var songEntries: List<PlaylistSongEntry> = emptyList()
     private var youTubeItems: List<PlaylistYouTubeItem> = emptyList()
+    private var remoteStatus: RemoteStatus = RemoteStatus.Empty
 
     private val youTubeRepository get() = (application as MusiclyApp).youTubeRepository
 
@@ -126,6 +128,13 @@ class PlaylistDetailActivity : BaseActivity() {
                         renderEntries()
                     }
                 }
+                launch {
+                    (application as MusiclyApp).remoteStatus.collect { status ->
+                        remoteStatus = status
+                        entryAdapter.setRemoteStatus(status)
+                        renderEntries()
+                    }
+                }
             }
         }
     }
@@ -140,6 +149,12 @@ class PlaylistDetailActivity : BaseActivity() {
                     { if (it is PlaylistEntry.Local) 0 else 1 },
                 ),
             )
+            .filter { entry ->
+                // Las pistas solo en streaming se ocultan si Nube no está lista.
+                entry !is PlaylistEntry.Local ||
+                    !entry.song.isCloudStreaming ||
+                    remoteStatus.cloudReady
+            }
         entryAdapter.submit(merged)
         binding.emptySongs.visibility = if (merged.isEmpty()) View.VISIBLE else View.GONE
     }
@@ -157,6 +172,11 @@ class PlaylistDetailActivity : BaseActivity() {
     private fun playEntry(entry: PlaylistEntry) {
         when (entry) {
             is PlaylistEntry.Local -> {
+                val reason = remoteStatus.reasonFor(entry.song)
+                if (reason != null) {
+                    Snackbar.make(binding.root, reason.messageRes, Snackbar.LENGTH_SHORT).show()
+                    return
+                }
                 val player = controller ?: return
                 val songs = songEntries.map { it.song }
                 val index = songs.indexOfFirst { it.mediaId == entry.song.mediaId }.coerceAtLeast(0)
@@ -173,6 +193,11 @@ class PlaylistDetailActivity : BaseActivity() {
     }
 
     private fun playYouTube(item: PlaylistYouTubeItem) {
+        if (!remoteStatus.online) {
+            Snackbar.make(binding.root, R.string.cloud_unavailable_offline, Snackbar.LENGTH_SHORT)
+                .show()
+            return
+        }
         lifecycleScope.launch {
             try {
                 val audio = youTubeRepository.resolveAudio(PlaylistMediaItems.youTubeVideo(item))
@@ -195,6 +220,17 @@ class PlaylistDetailActivity : BaseActivity() {
         val player = controller ?: return
         val entries = entryAdapter.entries()
         if (entries.isEmpty()) return
+        val anyAvailable = entries.any { entry ->
+            when (entry) {
+                is PlaylistEntry.Local -> remoteStatus.reasonFor(entry.song) == null
+                is PlaylistEntry.YouTube -> remoteStatus.online
+            }
+        }
+        if (!anyAvailable) {
+            Snackbar.make(binding.root, R.string.playback_no_available_offline, Snackbar.LENGTH_LONG)
+                .show()
+            return
+        }
         lifecycleScope.launch {
             binding.playAllButton.isEnabled = false
             val result = try {
@@ -263,7 +299,7 @@ class PlaylistDetailActivity : BaseActivity() {
 
     private fun showSongPicker() {
         lifecycleScope.launch {
-            val all = viewModel.allSongs()
+            val all = viewModel.allSongs().filter { remoteStatus.isVisibleInLibrary(it) }
             if (all.isEmpty()) {
                 Snackbar.make(binding.root, R.string.no_songs, Snackbar.LENGTH_SHORT).show()
                 return@launch

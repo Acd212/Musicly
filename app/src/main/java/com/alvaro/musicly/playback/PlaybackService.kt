@@ -14,17 +14,27 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.alvaro.musicly.MusiclyApp
 import com.alvaro.musicly.R
+import com.alvaro.musicly.data.cloud.buildPlaybackDataSourceFactory
+import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.youtube.YouTubeHttp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -33,7 +43,16 @@ class PlaybackService : MediaSessionService() {
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var effects: PlaybackEffects
     private val handler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var sleepDeadlineMs = 0L
+
+    private var skipping = false
+    /** Dirección pedida por el usuario (o inferida) para saltar pistas no disponibles. */
+    private var requestedDirection: Int? = null
+    private var lastTransitionIndex: Int = -1
+    private var clearCloudItems = false
+
+    private val app: MusiclyApp get() = application as MusiclyApp
 
     private val sleepRunnable = Runnable {
         sleepDeadlineMs = 0L
@@ -54,6 +73,21 @@ class PlaybackService : MediaSessionService() {
             // El volumen extra vuelve al 100 % al cambiar de pista.
             effects.resetBoost()
             updatePauseAtEnd()
+            val item = mediaItem ?: return
+            val index = exoPlayer.currentMediaItemIndex
+            val direction = when (reason) {
+                Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> 1
+                Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ->
+                    requestedDirection ?: if (index >= lastTransitionIndex) 1 else -1
+                else -> 1
+            }
+            lastTransitionIndex = index
+            if (skipping || clearCloudItems) return
+            if (isItemAvailable(item)) {
+                requestedDirection = null
+                return
+            }
+            handler.post { handleUnavailableCurrent(direction) }
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -64,6 +98,37 @@ class PlaybackService : MediaSessionService() {
             // Al cambiar la salida de audio también se vuelve al 100 % de volumen.
             effects.resetBoost()
             effects.attach(audioSessionId)
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                requestedDirection = null
+                exoPlayer.currentMediaItem?.let { PlaybackAvailability.clearFailed(it.mediaId) }
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady || skipping || clearCloudItems) return
+            val item = exoPlayer.currentMediaItem ?: return
+            if (!isItemAvailable(item)) {
+                handler.post { handleUnavailableCurrent(requestedDirection ?: 1) }
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val item = exoPlayer.currentMediaItem ?: return
+            if (isRemoteItem(item)) {
+                // Un fallo remoto no es fatal: se marca no disponible y se salta.
+                PlaybackAvailability.markFailed(item.mediaId)
+                val direction = requestedDirection ?: 1
+                handler.post { handleUnavailableCurrent(direction) }
+            } else {
+                Toast.makeText(
+                    this@PlaybackService,
+                    R.string.youtube_error_playback,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
         }
     }
 
@@ -84,6 +149,87 @@ class PlaybackService : MediaSessionService() {
         val manualAfter = ((current + 1) until count)
             .any { QueueMarkers.isManual(exoPlayer.getMediaItemAt(it)) }
         exoPlayer.pauseAtEndOfMediaItems = currentIsManual && hasNext && !manualAfter
+    }
+
+    private fun isRemoteItem(item: MediaItem): Boolean {
+        val uri = item.localConfiguration?.uri?.toString().orEmpty()
+        return uri.startsWith(Song.CLOUD_URI_PREFIX) ||
+            item.mediaId.startsWith("yt:") ||
+            item.mediaId in PlaybackAvailability.failedKeys.value
+    }
+
+    /** Disponibilidad actual de un elemento remoto; los locales siempre lo están. */
+    private fun isItemAvailable(item: MediaItem): Boolean {
+        if (item.mediaId in PlaybackAvailability.failedKeys.value) return false
+        val uri = item.localConfiguration?.uri?.toString().orEmpty()
+        return when {
+            uri.startsWith(Song.CLOUD_URI_PREFIX) -> {
+                val settings = app.cloudSettings
+                settings.isReady && app.networkMonitor.isOnlineNow &&
+                    (settings.apiKey.isNotBlank()) && SongMediaItems.isCloudAvailable(item)
+            }
+            item.mediaId.startsWith("yt:") -> app.networkMonitor.isOnlineNow
+            else -> true
+        }
+    }
+
+    private fun nextCandidate(index: Int, count: Int, direction: Int): Int {
+        val repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL
+        if (exoPlayer.shuffleModeEnabled) {
+            val nav = if (direction > 0) exoPlayer.nextMediaItemIndex
+            else exoPlayer.previousMediaItemIndex
+            if (nav in 0 until count && nav != index) return nav
+        }
+        return PlaybackPlanner.adjacentIndex(index, count, direction, repeatAll)
+    }
+
+    private fun findAvailableTarget(current: Int, direction: Int): Int? {
+        val count = exoPlayer.mediaItemCount
+        if (count <= 0) return null
+        return PlaybackPlanner.findAvailable(
+            startIndex = current,
+            count = count,
+            next = { index -> nextCandidate(index, count, direction) },
+            available = { index -> isItemAvailable(exoPlayer.getMediaItemAt(index)) },
+        )
+    }
+
+    /** Salta en una dirección la pista actual no disponible; nunca altera el orden. */
+    private fun handleUnavailableCurrent(direction: Int) {
+        if (skipping || clearCloudItems) return
+        val count = exoPlayer.mediaItemCount
+        val current = exoPlayer.currentMediaItemIndex
+        if (current !in 0 until count) return
+        val item = exoPlayer.getMediaItemAt(current)
+        if (isItemAvailable(item)) {
+            requestedDirection = null
+            return
+        }
+        requestedDirection = direction
+
+        skipping = true
+        try {
+            val target = findAvailableTarget(current, direction)
+            if (target == null) {
+                exoPlayer.pause()
+                val offline = !app.networkMonitor.isOnlineNow
+                val message = when {
+                    offline -> R.string.playback_no_available_offline
+                    !app.cloudSettings.isReady &&
+                        item.localConfiguration?.uri?.toString()
+                            ?.startsWith(Song.CLOUD_URI_PREFIX) == true ->
+                        R.string.cloud_unavailable_disabled
+                    else -> R.string.playback_no_available
+                }
+                Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                return
+            }
+            exoPlayer.seekTo(target, 0L)
+            exoPlayer.prepare()
+            exoPlayer.play()
+        } finally {
+            skipping = false
+        }
     }
 
     /**
@@ -107,14 +253,20 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         instance = this
 
-        // Cabeceras para el streaming de audio de YouTube (F3). Los content://
-        // locales siguen funcionando a través de DefaultDataSource.
+        // Cabeceras para el streaming de audio de YouTube y resolución de
+        // URIs musicly-cloud:// a HTTPS de Google Drive con la clave personal.
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(YouTubeHttp.USER_AGENT)
             .setDefaultRequestProperties(mapOf("Referer" to YouTubeHttp.REFERER))
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
-        val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+        val dataSourceFactory = buildPlaybackDataSourceFactory(
+            context = this,
+            settings = app.cloudSettings,
+            network = app.networkMonitor,
+            client = app.googleDriveClient,
+            youtubeHttpFactory = httpDataSourceFactory,
+        )
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
@@ -138,21 +290,86 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, boxAwarePlayer(player))
             .setCallback(sessionCallback)
             .build()
+
+        observeCloudEnvironment()
+    }
+
+    /**
+     * Sin Nube activada no se reproduce nada que venga solo de streaming: se
+     * detiene y se retiran esos elementos de la cola activa (la BD no cambia).
+     * Al perder la red, las pistas no disponibles se saltan solas.
+     */
+    private fun observeCloudEnvironment() {
+        scope.launch {
+            combine(
+                app.cloudSettings.enabled,
+                app.cloudSettings.apiKeyFlow,
+                app.networkMonitor.isOnline,
+            ) { enabled, key, online -> Triple(enabled, key.isNotBlank(), online) }
+                .distinctUntilChanged()
+                .collect { (enabled, hasKey, online) ->
+                    if (!::exoPlayer.isInitialized) return@collect
+                    if (!enabled) {
+                        stopAndRemoveCloudOnly()
+                        PlaybackAvailability.clearAll()
+                        requestedDirection = null
+                        return@collect
+                    }
+                    if (online) PlaybackAvailability.clearAll()
+                    val item = exoPlayer.currentMediaItem ?: return@collect
+                    if (exoPlayer.playWhenReady && !isItemAvailable(item)) {
+                        handler.post {
+                            handleUnavailableCurrent(requestedDirection ?: 1)
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun stopAndRemoveCloudOnly() {
+        if (exoPlayer.mediaItemCount == 0) return
+        val current = exoPlayer.currentMediaItem
+        val currentIsCloud = current?.let(SongMediaItems::isCloudStreaming) == true
+        clearCloudItems = true
+        try {
+            if (currentIsCloud) exoPlayer.pause()
+            for (index in exoPlayer.mediaItemCount - 1 downTo 0) {
+                if (SongMediaItems.isCloudStreaming(exoPlayer.getMediaItemAt(index))) {
+                    exoPlayer.removeMediaItem(index)
+                }
+            }
+            if (currentIsCloud) exoPlayer.stop()
+        } finally {
+            clearCloudItems = false
+        }
+        updatePauseAtEnd()
     }
 
     /**
      * La cola visible (manuales) manda sobre la invisible (biblioteca): con
      * manuales presentes, "anterior" recorre el orden visible (manuales +
      * actual) y nunca salta a la canción previa de la biblioteca; en la primera
-     * reinicia.
+     * reinicia. También registra la dirección para saltar no disponibles.
      */
     private fun boxAwarePlayer(delegate: Player): Player = object : ForwardingPlayer(delegate) {
         override fun seekToPrevious() {
+            requestedDirection = -1
             if (!previousInBox()) super.seekToPrevious()
         }
 
         override fun seekToPreviousMediaItem() {
+            requestedDirection = -1
             if (!previousInBox()) super.seekToPreviousMediaItem()
+        }
+
+        override fun seekToNext() {
+            requestedDirection = 1
+            super.seekToNext()
+        }
+
+        override fun seekToNextMediaItem() {
+            requestedDirection = 1
+            super.seekToNextMediaItem()
         }
 
         private fun previousInBox(): Boolean {
@@ -214,6 +431,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         if (instance === this) instance = null
         handler.removeCallbacks(sleepRunnable)
+        scope.cancel()
         runCatching { unregisterReceiver(noisyReceiver) }
         mediaSession?.run {
             player.removeListener(playerListener)
@@ -232,7 +450,7 @@ class PlaybackService : MediaSessionService() {
         private val TRUSTED_CONTROLLERS = setOf(
             "com.android.systemui",
             "com.android.bluetooth",
-            "com.google.android.projection.gearhead",
+            "com.android.projection.gearhead",
             "com.google.android.googlequicksearchbox",
         )
 

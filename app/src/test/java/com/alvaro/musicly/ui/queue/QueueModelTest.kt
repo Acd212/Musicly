@@ -87,4 +87,35 @@ class QueueModelTest {
         assertFalse(QueueModel.canMove(from = 2, to = 4, currentIndex = 2))
         assertFalse(QueueModel.canMove(from = 4, to = 2, currentIndex = 2))
     }
+
+    @Test
+    fun `vaciar cola solo manual reproduce pendientes y reproducidos`() {
+        val flags = listOf(true, true, true)
+        val plan = QueueModel.clearManual(flags, currentIndex = 2)
+        assertEquals(listOf(0, 1, 2), plan.indices)
+        assertTrue(plan.stopPlayback)
+    }
+
+    @Test
+    fun `vaciar cola conserva la actual manual si hay contexto`() {
+        val flags = listOf(false, true, true, false)
+        val plan = QueueModel.clearManual(flags, currentIndex = 1)
+        assertEquals(listOf(2), plan.indices)
+        assertFalse(plan.stopPlayback)
+    }
+
+    @Test
+    fun `vaciar cola con actual de contexto quita todos los manuales`() {
+        val flags = listOf(true, false, true, false, true)
+        val plan = QueueModel.clearManual(flags, currentIndex = 1)
+        assertEquals(listOf(0, 2, 4), plan.indices)
+        assertFalse(plan.stopPlayback)
+    }
+
+    @Test
+    fun `vaciar cola sin manuales no hace nada`() {
+        val plan = QueueModel.clearManual(contexto, currentIndex = 1)
+        assertTrue(plan.indices.isEmpty())
+        assertFalse(plan.stopPlayback)
+    }
 }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/action_cloud_play_folder"
+        android:title="@string/cloud_folder_play" />
+    <item
+        android:id="@+id/action_cloud_add_queue"
+        android:title="@string/group_add_to_queue" />
+    <item
+        android:id="@+id/action_cloud_download_folder"
+        android:title="@string/cloud_download_folder" />
+</menu>

@@ -16,6 +16,9 @@
         android:id="@+id/action_favorite"
         android:title="@string/add_favorite" />
     <item
+        android:id="@+id/action_cloud_download"
+        android:title="@string/cloud_download_song" />
+    <item
         android:id="@+id/action_search_metadata"
         android:title="@string/search_metadata" />
     <item

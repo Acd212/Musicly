@@ -40,8 +40,9 @@ class MiniPlayerCoverLoader(
         val localId = newKey.toLongOrNull()
         val localUri = item.localConfiguration?.uri?.toString()
         val artworkUri = item.mediaMetadata.artworkUri?.toString()
+        val cloudUri = localUri?.startsWith(com.alvaro.musicly.data.local.Song.CLOUD_URI_PREFIX) == true
 
-        if (localId != null && localUri != null) {
+        if (localId != null && localUri != null && !cloudUri) {
             job = scope.launch {
                 val bitmap = albumArtLoader.load(localId, localUri)
                 if (key != newKey) return@launch
