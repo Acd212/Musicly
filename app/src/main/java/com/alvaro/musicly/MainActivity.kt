@@ -31,13 +31,13 @@ import androidx.media3.session.SessionToken
 import com.alvaro.musicly.data.local.AllFilesAccess
 import com.alvaro.musicly.data.local.AppSettings
 import com.alvaro.musicly.data.local.PlaylistSummary
-import com.alvaro.musicly.data.local.QueueItem
 import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.local.StorageAccess
 import com.alvaro.musicly.data.metadata.AlbumArtLoader
 import com.alvaro.musicly.databinding.ActivityMainBinding
 import com.alvaro.musicly.databinding.DialogEditTextBinding
 import com.alvaro.musicly.playback.PlaybackService
+import com.alvaro.musicly.playback.QueueMarkers
 import com.alvaro.musicly.ui.common.MiniPlayerCoverLoader
 import com.alvaro.musicly.ui.playlists.PlaylistActions
 import com.alvaro.musicly.ui.library.GroupAdapter
@@ -52,7 +52,6 @@ import com.alvaro.musicly.ui.library.SongListItem
 import com.alvaro.musicly.ui.playlists.PlaylistAdapter
 import com.alvaro.musicly.ui.playlists.PlaylistsViewModel
 import com.alvaro.musicly.ui.queue.QueueEditor
-import com.alvaro.musicly.ui.queue.QueueMarkers
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.common.util.concurrent.ListenableFuture
@@ -78,7 +77,6 @@ class MainActivity : BaseActivity() {
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var currentSongs: List<SongListItem> = emptyList()
-    private var restoringQueue = false
     private val miniCoverLoader by lazy {
         MiniPlayerCoverLoader(
             lifecycleScope,
@@ -132,36 +130,25 @@ class MainActivity : BaseActivity() {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             updateMiniPlayer()
-            if (!isPlaying) persistQueue()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (!restoringQueue) {
-                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-                    mediaItem?.mediaId?.toLongOrNull()?.let(viewModel::recordPlay)
-                }
-                persistQueue()
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                mediaItem?.mediaId?.toLongOrNull()?.let(viewModel::recordPlay)
             }
             updateMiniPlayer()
         }
 
-        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
-            persistQueue()
-        }
-
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_READY && restoringQueue) restoringQueue = false
             updateMiniPlayer()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             updateMiniPlayer()
-            persistQueue()
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
             updateMiniPlayer()
-            persistQueue()
         }
     }
 
@@ -355,7 +342,6 @@ class MainActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
-        persistQueue()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
@@ -409,7 +395,6 @@ class MainActivity : BaseActivity() {
         controllerFuture?.addListener({
             controller = controllerFuture?.get()?.also { it.addListener(playerListener) }
             updateMiniPlayer()
-            restoreQueueIfNeeded()
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -594,19 +579,19 @@ class MainActivity : BaseActivity() {
         val player = controller ?: return
         if (songs.isEmpty()) return
 
-        // La lista visible se carga entera como contexto: siguiente/anterior
-        // funcionan igual en la app, la notificación y el Bluetooth.
+        // Se carga como contexto la lista desde la canción tocada en adelante:
+        // siguiente/anterior funcionan igual en la app, la notificación y el
+        // Bluetooth, y "anterior" no entra en canciones previas a la elegida.
         val pendingManual = QueueEditor.pendingManual(player)
-        val items = songs.map { toMediaItem(it) }
-        val start = index.coerceIn(0, items.lastIndex)
-        player.setMediaItems(items, start, 0L)
+        val start = index.coerceIn(0, songs.lastIndex)
+        val items = songs.drop(start).map { toMediaItem(it) }
+        player.setMediaItems(items, 0, 0L)
         // Lo añadido a mano se conserva detrás de la nueva canción actual.
         if (pendingManual.isNotEmpty()) {
-            player.addMediaItems((start + 1).coerceAtMost(player.mediaItemCount), pendingManual)
+            player.addMediaItems(1.coerceAtMost(player.mediaItemCount), pendingManual)
         }
         player.prepare()
         player.play()
-        persistQueue()
         updateMiniPlayer()
     }
 
@@ -625,49 +610,6 @@ class MainActivity : BaseActivity() {
                 ),
             )
             .build()
-
-    private fun restoreQueueIfNeeded() {
-        val player = controller ?: return
-        if (player.mediaItemCount > 0) return
-        lifecycleScope.launch {
-            val saved = viewModel.loadSavedQueue() ?: return@launch
-            if (controller?.mediaItemCount ?: 0 > 0) return@launch
-            restoringQueue = true
-            player.setMediaItems(
-                saved.entries.map { toMediaItem(it.song, it.manual) },
-                saved.currentIndex,
-                saved.positionMs,
-            )
-            player.shuffleModeEnabled = saved.shuffle
-            player.repeatMode = saved.repeatMode
-            player.prepare()
-            updateMiniPlayer()
-        }
-    }
-
-    private fun persistQueue() {
-        val player = controller ?: return
-        if (restoringQueue || player.mediaItemCount == 0) return
-        val items = (0 until player.mediaItemCount).mapNotNull { index ->
-            val item = player.getMediaItemAt(index)
-            val songId = item.mediaId.toLongOrNull() ?: return@mapNotNull null
-            QueueItem(
-                position = index,
-                songId = songId,
-                manual = QueueMarkers.isManual(item),
-            )
-        }
-        // Los elementos de YouTube (mediaId no numérico) no se persisten: sus URLs
-        // caducan. Se conserva la última cola local guardada.
-        if (items.size != player.mediaItemCount) return
-        viewModel.saveQueue(
-            items = items,
-            currentIndex = player.currentMediaItemIndex,
-            positionMs = player.currentPosition,
-            shuffle = player.shuffleModeEnabled,
-            repeatMode = player.repeatMode,
-        )
-    }
 
     private fun updateMiniPlayer() {
         val player = controller
@@ -924,7 +866,6 @@ class MainActivity : BaseActivity() {
         if (!started) {
             Snackbar.make(binding.root, R.string.song_playing_next, Snackbar.LENGTH_SHORT).show()
         }
-        persistQueue()
         updateMiniPlayer()
     }
 
@@ -935,7 +876,6 @@ class MainActivity : BaseActivity() {
         if (!started) {
             Snackbar.make(binding.root, R.string.song_added_to_queue, Snackbar.LENGTH_SHORT).show()
         }
-        persistQueue()
         updateMiniPlayer()
     }
 
@@ -965,7 +905,6 @@ class MainActivity : BaseActivity() {
                 Snackbar.LENGTH_SHORT,
             ).show()
         }
-        persistQueue()
         updateMiniPlayer()
     }
 
@@ -1205,7 +1144,6 @@ class MainActivity : BaseActivity() {
                     player.removeMediaItem(index)
                 }
             }
-            persistQueue()
             updateMiniPlayer()
         }
         viewModel.scan()

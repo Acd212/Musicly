@@ -4,7 +4,7 @@ import androidx.media3.session.MediaController
 import com.alvaro.musicly.data.local.PlaylistEntry
 import com.alvaro.musicly.data.youtube.YouTubeRepository
 import com.alvaro.musicly.ui.queue.QueueEditor
-import com.alvaro.musicly.ui.queue.QueueMarkers
+import com.alvaro.musicly.playback.QueueMarkers
 
 /** Reproducir una lista o añadirla a la cola actual, resolviendo YouTube. */
 object PlaylistActions {

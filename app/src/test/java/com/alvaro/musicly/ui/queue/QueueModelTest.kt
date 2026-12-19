@@ -1,6 +1,8 @@
 package com.alvaro.musicly.ui.queue
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueModelTest {
@@ -25,15 +27,21 @@ class QueueModelTest {
     }
 
     @Test
-    fun `la vista muestra la actual y los manuales pendientes`() {
+    fun `la vista muestra la actual y todos los manuales`() {
         val flags = listOf(false, true, false, true, false, true)
-        assertEquals(listOf(2, 3, 5), QueueModel.visible(flags, currentIndex = 2))
+        assertEquals(listOf(1, 2, 3, 5), QueueModel.visible(flags, currentIndex = 2))
     }
 
     @Test
-    fun `la vista oculta el contexto anterior y posterior`() {
+    fun `la vista oculta el contexto no actual`() {
         val flags = listOf(false, false, false, false)
         assertEquals(listOf(1), QueueModel.visible(flags, currentIndex = 1))
+    }
+
+    @Test
+    fun `la vista conserva los manuales ya reproducidos`() {
+        val flags = listOf(false, true, true, false)
+        assertEquals(listOf(1, 2, 3), QueueModel.visible(flags, currentIndex = 3))
     }
 
     @Test
@@ -56,5 +64,27 @@ class QueueModelTest {
     @Test
     fun `cola vacia inserta en cero`() {
         assertEquals(0, QueueModel.insertIndex(emptyList(), currentIndex = -1, atFront = false))
+    }
+
+    @Test
+    fun `se puede reordenar dentro del bloque pendiente`() {
+        assertTrue(QueueModel.canMove(from = 4, to = 6, currentIndex = 2))
+    }
+
+    @Test
+    fun `se puede reordenar dentro del bloque reproducido`() {
+        assertTrue(QueueModel.canMove(from = 0, to = 1, currentIndex = 2))
+    }
+
+    @Test
+    fun `no se puede cruzar la cancion actual`() {
+        assertFalse(QueueModel.canMove(from = 1, to = 4, currentIndex = 2))
+        assertFalse(QueueModel.canMove(from = 4, to = 1, currentIndex = 2))
+    }
+
+    @Test
+    fun `la cancion actual no se mueve`() {
+        assertFalse(QueueModel.canMove(from = 2, to = 4, currentIndex = 2))
+        assertFalse(QueueModel.canMove(from = 4, to = 2, currentIndex = 2))
     }
 }

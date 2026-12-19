@@ -31,10 +31,9 @@ import com.alvaro.musicly.data.youtube.YouTubeVideo
 import com.alvaro.musicly.databinding.ActivityYoutubeBinding
 import com.alvaro.musicly.ui.downloads.DownloadRequestDialog
 import com.alvaro.musicly.playback.PlaybackService
+import com.alvaro.musicly.playback.QueueMarkers
 import com.alvaro.musicly.ui.common.MiniPlayerCoverLoader
-import com.alvaro.musicly.data.local.QueueItem
 import com.alvaro.musicly.ui.queue.QueueEditor
-import com.alvaro.musicly.ui.queue.QueueMarkers
 import com.alvaro.musicly.ui.youtube.YouTubeAdapter
 import com.alvaro.musicly.ui.youtube.YouTubeUiState
 import com.alvaro.musicly.ui.youtube.YouTubeViewModel
@@ -297,7 +296,6 @@ class YouTubeActivity : BaseActivity() {
         adapter.setResolving(video.videoId)
         resolveJob = lifecycleScope.launch {
             try {
-                persistLocalQueue()
                 // YouTube puede rechazar una URL concreta (HTTP 403) de forma
                 // intermitente; una extracción nueva suele funcionar.
                 var attempt = 0
@@ -469,29 +467,6 @@ class YouTubeActivity : BaseActivity() {
         player.setMediaItem(item)
         player.prepare()
         player.play()
-    }
-
-    /**
-     * Guarda la cola local actual antes de sustituirla por el streaming de YouTube,
-     * para poder restaurarla la próxima vez que se abra la app.
-     */
-    private fun persistLocalQueue() {
-        val player = controller ?: return
-        if (player.mediaItemCount == 0) return
-        val items = (0 until player.mediaItemCount).mapNotNull { index ->
-            val item = player.getMediaItemAt(index)
-            val songId = item.mediaId.toLongOrNull() ?: return@mapNotNull null
-            QueueItem(index, songId, QueueMarkers.isManual(item))
-        }
-        if (items.size != player.mediaItemCount) return
-        val repository = (application as MusiclyApp).libraryRepository
-        val currentIndex = player.currentMediaItemIndex
-        val position = player.currentPosition
-        val shuffle = player.shuffleModeEnabled
-        val repeat = player.repeatMode
-        lifecycleScope.launch {
-            repository.saveQueue(items, currentIndex, position, shuffle, repeat)
-        }
     }
 
     private companion object {

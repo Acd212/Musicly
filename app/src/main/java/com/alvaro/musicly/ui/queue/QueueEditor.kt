@@ -2,6 +2,7 @@ package com.alvaro.musicly.ui.queue
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import com.alvaro.musicly.playback.QueueMarkers
 
 /** Edición de la cola respetando la separación entre contexto y manuales. */
 object QueueEditor {

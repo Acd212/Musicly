@@ -27,7 +27,7 @@ import com.alvaro.musicly.ui.downloads.DownloadRequestDialog
 import com.alvaro.musicly.ui.queue.QueueAdapter
 import com.alvaro.musicly.ui.queue.QueueEditor
 import com.alvaro.musicly.ui.queue.QueueEntry
-import com.alvaro.musicly.ui.queue.QueueMarkers
+import com.alvaro.musicly.playback.QueueMarkers
 import com.alvaro.musicly.ui.queue.QueueModel
 import com.alvaro.musicly.ui.queue.QueueViewModel
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -47,6 +47,7 @@ class QueueActivity : BaseActivity() {
     private val appSettings get() = app.settings
 
     private var currentEntries: List<QueueEntry> = emptyList()
+    private var scrolledToCurrent = false
     private var pendingBatch: List<YouTubeVideo> = emptyList()
     private var pendingSingle: QueueEntry? = null
 
@@ -103,6 +104,14 @@ class QueueActivity : BaseActivity() {
 
         lateinit var touchHelper: ItemTouchHelper
         adapter = QueueAdapter(
+            onPlay = { entry ->
+                controller?.let { player ->
+                    if (entry.index != player.currentMediaItemIndex) {
+                        player.seekTo(entry.index, 0L)
+                        player.play()
+                    }
+                }
+            },
             onRemove = { index ->
                 controller?.removeMediaItem(index)
                 refreshQueue()
@@ -138,10 +147,14 @@ class QueueActivity : BaseActivity() {
             ): Boolean {
                 val from = viewHolder.bindingAdapterPosition
                 val to = target.bindingAdapterPosition
-                if (from <= 0 || to <= 0) return false
                 if (from !in currentEntries.indices || to !in currentEntries.indices) return false
+                val player = controller ?: return false
+                val fromIndex = currentEntries[from].index
+                val toIndex = currentEntries[to].index
+                // No se puede cruzar la canción actual.
+                if (!QueueModel.canMove(fromIndex, toIndex, player.currentMediaItemIndex)) return false
                 adapter.move(from, to)
-                controller?.moveMediaItem(currentEntries[from].index, currentEntries[to].index)
+                player.moveMediaItem(fromIndex, toIndex)
                 return true
             }
 
@@ -181,6 +194,11 @@ class QueueActivity : BaseActivity() {
         )
         binding.emptyQueue.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
         currentEntries = entries
+        if (!scrolledToCurrent && entries.isNotEmpty()) {
+            val position = entries.indexOfFirst { it.index == currentIndex }
+            if (position >= 0) binding.queueList.scrollToPosition(position)
+            scrolledToCurrent = true
+        }
         binding.toolbar.menu.findItem(R.id.action_download_youtube)?.isVisible =
             entries.any { it.isYouTube }
     }

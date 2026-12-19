@@ -14,6 +14,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -28,6 +29,7 @@ import com.alvaro.musicly.data.youtube.YouTubeHttp
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private lateinit var exoPlayer: ExoPlayer
     private lateinit var effects: PlaybackEffects
     private val handler = Handler(Looper.getMainLooper())
     private var sleepDeadlineMs = 0L
@@ -50,6 +52,11 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             // El volumen extra vuelve al 100 % al cambiar de pista.
             effects.resetBoost()
+            updatePauseAtEnd()
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            updatePauseAtEnd()
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -57,6 +64,25 @@ class PlaybackService : MediaSessionService() {
             effects.resetBoost()
             effects.attach(audioSessionId)
         }
+    }
+
+    /**
+     * Al terminar el último elemento añadido a mano, la reproducción se detiene
+     * ahí en vez de continuar con el contexto de la biblioteca.
+     */
+    private fun updatePauseAtEnd() {
+        if (!::exoPlayer.isInitialized) return
+        val count = exoPlayer.mediaItemCount
+        val current = exoPlayer.currentMediaItemIndex
+        if (current !in 0 until count) {
+            exoPlayer.pauseAtEndOfMediaItems = false
+            return
+        }
+        val currentIsManual = QueueMarkers.isManual(exoPlayer.getMediaItemAt(current))
+        val hasNext = current < count - 1
+        val manualAfter = ((current + 1) until count)
+            .any { QueueMarkers.isManual(exoPlayer.getMediaItemAt(it)) }
+        exoPlayer.pauseAtEndOfMediaItems = currentIsManual && hasNext && !manualAfter
     }
 
     /**
@@ -100,6 +126,7 @@ class PlaybackService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
+        exoPlayer = player
 
         effects = PlaybackEffects(this)
         effects.attach(player.audioSessionId)
