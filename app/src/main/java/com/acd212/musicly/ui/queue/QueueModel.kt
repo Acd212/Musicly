@@ -13,20 +13,35 @@ object QueueModel {
     }
 
     /**
-     * Índices visibles en la pantalla Cola: la actual y todos los manuales
-     * (reproducidos y pendientes), en orden de la línea de tiempo.
+     * Índices visibles en la pantalla Cola: la actual, todos los manuales y los
+     * elementos explícitos de una lista reproducida (reproducidos y pendientes),
+     * en orden de la línea de tiempo.
      */
-    fun visible(manualFlags: List<Boolean>, currentIndex: Int): List<Int> =
+    fun visible(
+        manualFlags: List<Boolean>,
+        explicitFlags: List<Boolean> = emptyList(),
+        currentIndex: Int,
+    ): List<Int> =
         manualFlags.indices.filter { index ->
-            index == currentIndex || manualFlags[index]
+            index == currentIndex || manualFlags[index] ||
+                explicitFlags.getOrElse(index) { false }
         }
 
     /** Posición donde insertar nuevos manuales: al inicio o al final del bloque manual. */
-    fun insertIndex(manualFlags: List<Boolean>, currentIndex: Int, atFront: Boolean): Int {
+    fun insertIndex(
+        manualFlags: List<Boolean>,
+        explicitFlags: List<Boolean> = emptyList(),
+        currentIndex: Int,
+        atFront: Boolean,
+    ): Int {
         if (manualFlags.isEmpty()) return 0
         var index = (currentIndex + 1).coerceIn(0, manualFlags.size)
         if (!atFront) {
-            while (index < manualFlags.size && manualFlags[index]) index++
+            while (index < manualFlags.size &&
+                (manualFlags[index] || explicitFlags.getOrElse(index) { false })
+            ) {
+                index++
+            }
         }
         return index
     }

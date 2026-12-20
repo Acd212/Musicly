@@ -23,6 +23,7 @@ import com.acd212.musicly.ui.common.MiniPlayerController
 import com.acd212.musicly.ui.playlists.PlaylistDetailViewModel
 import com.acd212.musicly.ui.playlists.PlaylistEntryAdapter
 import com.acd212.musicly.ui.playlists.PlaylistMediaItems
+import com.acd212.musicly.playback.QueueMarkers
 import com.acd212.musicly.util.M3u
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
@@ -181,7 +182,7 @@ class PlaylistDetailActivity : BaseActivity() {
                 val songs = songEntries.map { it.song }
                 val index = songs.indexOfFirst { it.mediaId == entry.song.mediaId }.coerceAtLeast(0)
                 player.setMediaItems(
-                    songs.map(PlaylistMediaItems::localMediaItem),
+                    songs.map(PlaylistMediaItems::localMediaItem).map(QueueMarkers::markExplicit),
                     index,
                     0L,
                 )
@@ -243,7 +244,7 @@ class PlaylistDetailActivity : BaseActivity() {
                     .show()
                 return@launch
             }
-            player.setMediaItems(result.items, 0, 0L)
+            player.setMediaItems(result.items.map(QueueMarkers::markExplicit), 0, 0L)
             player.prepare()
             player.play()
             if (result.skipped > 0) {

@@ -118,4 +118,40 @@ class QueueModelTest {
         assertTrue(plan.indices.isEmpty())
         assertFalse(plan.stopPlayback)
     }
+
+    @Test
+    fun `la vista muestra los elementos explicitos de una lista`() {
+        val manual = listOf(false, false, false, false)
+        val explicit = listOf(true, true, true, true)
+        assertEquals(listOf(0, 1, 2, 3), QueueModel.visible(manual, explicit, currentIndex = 1))
+    }
+
+    @Test
+    fun `la vista combina manuales y explicitos en orden`() {
+        val manual = listOf(false, true, false, false, true)
+        val explicit = listOf(true, false, false, true, false)
+        assertEquals(listOf(0, 1, 2, 3, 4), QueueModel.visible(manual, explicit, currentIndex = 2))
+    }
+
+    @Test
+    fun `vaciar cola quita solo manuales y conserva explicitos`() {
+        val manual = listOf(false, true, false, true)
+        val plan = QueueModel.clearManual(manual, currentIndex = 2)
+        assertEquals(listOf(1, 3), plan.indices)
+        assertFalse(plan.stopPlayback)
+    }
+
+    @Test
+    fun `la insercion salta el bloque explicito`() {
+        val manual = listOf(false, false, false, false)
+        val explicit = listOf(false, true, true, false)
+        assertEquals(3, QueueModel.insertIndex(manual, explicit, currentIndex = 0, atFront = false))
+    }
+
+    @Test
+    fun `la insercion al frente no salta explicitos`() {
+        val manual = listOf(false, false, false)
+        val explicit = listOf(false, true, false)
+        assertEquals(1, QueueModel.insertIndex(manual, explicit, currentIndex = 0, atFront = true))
+    }
 }

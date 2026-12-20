@@ -20,7 +20,8 @@ object PlaylistActions {
         if (player == null) return Outcome(0, 0, true)
         val result = PlaylistMediaItems.build(entries, youTubeRepository)
         if (result.items.isEmpty()) return Outcome(0, result.skipped, true)
-        player.setMediaItems(result.items, 0, 0L)
+        // La lista completa queda visible en la pantalla Cola.
+        player.setMediaItems(result.items.map(QueueMarkers::markExplicit), 0, 0L)
         player.prepare()
         player.play()
         return Outcome(result.items.size, result.skipped, false)
