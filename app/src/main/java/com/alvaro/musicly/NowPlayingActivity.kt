@@ -40,7 +40,6 @@ import com.alvaro.musicly.databinding.ActivityNowPlayingBinding
 import com.alvaro.musicly.databinding.DialogDownloadBinding
 import com.alvaro.musicly.databinding.DialogLyricsBinding
 import com.alvaro.musicly.playback.PlaybackService
-import com.alvaro.musicly.playback.PlaybackPlanner
 import com.alvaro.musicly.playback.QueueMarkers
 import com.alvaro.musicly.playback.SongMediaItems
 import com.alvaro.musicly.ui.queue.QueueEditor
@@ -594,74 +593,16 @@ class NowPlayingActivity : BaseActivity() {
 
     private fun seekPrevious() {
         val player = controller ?: return
-        if (player.currentPosition > 3_000) {
+        if (player.currentPosition > 3_000 || !player.hasPreviousMediaItem()) {
             player.seekTo(0)
-            return
-        }
-        if (player.hasPreviousMediaItem()) {
+        } else {
             player.seekToPreviousMediaItem()
-            return
         }
-        lifecycleScope.launch { playAdjacentFromLibrary(-1) }
     }
 
     private fun seekNext() {
         val player = controller ?: return
-        if (player.hasNextMediaItem()) {
-            player.seekToNextMediaItem()
-            return
-        }
-        lifecycleScope.launch { playAdjacentFromLibrary(1) }
-    }
-
-    /** Añade y reproduce la canción vecina de la biblioteca cuando la cola no tiene más. */
-    private suspend fun playAdjacentFromLibrary(offset: Int) {
-        val player = controller ?: return
-        val currentId = player.currentMediaItem?.mediaId?.toLongOrNull() ?: return
-        val songs = viewModel.allSongs()
-        val index = songs.indexOfFirst { it.mediaId == currentId }
-        if (index < 0) return
-        val repeatAll = player.repeatMode != Player.REPEAT_MODE_OFF
-        val next: (Int) -> Int = { i ->
-            val raw = i + offset
-            when {
-                raw in songs.indices -> raw
-                repeatAll -> if (offset > 0) 0 else songs.lastIndex
-                else -> PlaybackPlanner.NO_INDEX
-            }
-        }
-        val available: (Int) -> Boolean = { i ->
-            val song = songs[i]
-            remoteStatus.isVisibleInLibrary(song) && remoteStatus.reasonFor(song) == null
-        }
-        // Salta direccionalmente las no disponibles con tope de un ciclo completo.
-        val target = PlaybackPlanner.findAvailable(index, songs.size, next, available)
-        if (target == null) {
-            Snackbar.make(
-                binding.root,
-                R.string.playback_no_available_offline,
-                Snackbar.LENGTH_LONG,
-            ).show()
-            return
-        }
-        if (target == index) return
-        val song = songs[target]
-        val item = SongMediaItems.mediaItem(song)
-        val currentIndex = player.currentMediaItemIndex
-        val existing = (0 until player.mediaItemCount).firstOrNull { i ->
-            player.getMediaItemAt(i).mediaId == song.mediaId.toString() &&
-                if (offset < 0) i < currentIndex else i > currentIndex
-        }
-        if (existing != null) {
-            player.seekTo(existing, 0L)
-            player.play()
-            return
-        }
-        val insertAt = (if (offset < 0) currentIndex else currentIndex + 1)
-            .coerceIn(0, player.mediaItemCount)
-        player.addMediaItem(insertAt, item)
-        player.seekTo(insertAt, 0L)
-        player.play()
+        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
     }
 
     private fun showSpeedDialog() {

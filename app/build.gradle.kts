@@ -19,7 +19,7 @@ val keystoreProperties = Properties().apply {
 val newPipeVersion = "v0.27.1"
 
 // Versión de la app: única fuente para versionName y nombre del APK.
-val appVersionName = "3.2.1"
+val appVersionName = "3.2.2"
 
 android {
     namespace = "com.alvaro.musicly"
@@ -30,7 +30,7 @@ android {
         applicationId = "com.alvaro.musicly"
         minSdk = 24
         targetSdk = 36
-        versionCode = 11
+        versionCode = 12
         versionName = appVersionName
 
         resValue("string", "newpipe_version", newPipeVersion)

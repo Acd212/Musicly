@@ -2,6 +2,7 @@ package com.alvaro.musicly.ui.queue
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -180,5 +181,81 @@ class QueueModelTest {
         val plan = QueueModel.clearManual(manual, explicit, currentIndex = 0)
         assertEquals(listOf(0, 1, 2, 3), plan.indices)
         assertTrue(plan.stopPlayback)
+    }
+
+    @Test
+    fun `la caja existe si hay manuales o explicitos`() {
+        assertFalse(QueueModel.hasBox(contexto))
+        assertTrue(QueueModel.hasBox(listOf(false, true, false)))
+        assertTrue(QueueModel.hasBox(contexto, listOf(false, false, true, false)))
+    }
+
+    @Test
+    fun `siguiente en caja manual no sale al contexto`() {
+        val manual = listOf(false, false, true, true, false, false)
+        val explicit = List(6) { false }
+        assertEquals(2, QueueModel.nextInBox(manual, explicit, currentIndex = 1))
+        assertEquals(3, QueueModel.nextInBox(manual, explicit, currentIndex = 2))
+        assertNull(QueueModel.nextInBox(manual, explicit, currentIndex = 3))
+    }
+
+    @Test
+    fun `anterior en caja manual no sale al contexto`() {
+        val manual = listOf(false, false, true, true, false, false)
+        val explicit = List(6) { false }
+        assertNull(QueueModel.previousInBox(manual, explicit, currentIndex = 1))
+        assertNull(QueueModel.previousInBox(manual, explicit, currentIndex = 2))
+        assertEquals(2, QueueModel.previousInBox(manual, explicit, currentIndex = 3))
+    }
+
+    @Test
+    fun `siguiente y anterior recorren una lista explicita`() {
+        val manual = List(4) { false }
+        val explicit = List(4) { true }
+        assertEquals(2, QueueModel.nextInBox(manual, explicit, currentIndex = 1))
+        assertNull(QueueModel.nextInBox(manual, explicit, currentIndex = 3))
+        assertEquals(0, QueueModel.previousInBox(manual, explicit, currentIndex = 1))
+        assertNull(QueueModel.previousInBox(manual, explicit, currentIndex = 0))
+    }
+
+    @Test
+    fun `repeticion envuelve solo dentro de la caja visible`() {
+        val manual = listOf(false, false, true, true, false, false)
+        val explicit = List(6) { false }
+        assertEquals(2, QueueModel.nextInBox(manual, explicit, currentIndex = 3, wrap = true))
+        assertEquals(3, QueueModel.previousInBox(manual, explicit, currentIndex = 2, wrap = true))
+    }
+
+    @Test
+    fun `pausa al final de manuales con contexto detras`() {
+        val manual = listOf(false, false, true, true, false, false)
+        val explicit = List(6) { false }
+        assertFalse(QueueModel.pausesAtEndOfBox(manual, explicit, currentIndex = 1))
+        assertFalse(QueueModel.pausesAtEndOfBox(manual, explicit, currentIndex = 2))
+        assertTrue(QueueModel.pausesAtEndOfBox(manual, explicit, currentIndex = 3))
+    }
+
+    @Test
+    fun `no pausa entre manual visible y lista visible`() {
+        val manual = listOf(false, false, true, false)
+        val explicit = List(4) { true }
+        assertFalse(QueueModel.pausesAtEndOfBox(manual, explicit, currentIndex = 2))
+    }
+
+    @Test
+    fun `no pausa en contexto puro ni en cola sin contexto detras`() {
+        assertFalse(
+            QueueModel.pausesAtEndOfBox(
+                listOf(false, false, false),
+                List(3) { false },
+                currentIndex = 2,
+            ),
+        )
+        assertFalse(
+            QueueModel.pausesAtEndOfBox(List(4) { false }, List(4) { true }, currentIndex = 3),
+        )
+        assertFalse(
+            QueueModel.pausesAtEndOfBox(List(4) { true }, List(4) { false }, currentIndex = 3),
+        )
     }
 }

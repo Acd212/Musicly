@@ -35,6 +35,7 @@ import com.alvaro.musicly.R
 import com.alvaro.musicly.data.cloud.buildPlaybackDataSourceFactory
 import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.youtube.YouTubeHttp
+import com.alvaro.musicly.ui.queue.QueueModel
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -141,9 +142,17 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun flags(player: Player): Pair<List<Boolean>, List<Boolean>> {
+        val count = player.mediaItemCount
+        val manual = (0 until count).map { QueueMarkers.isManual(player.getMediaItemAt(it)) }
+        val explicit = (0 until count).map { QueueMarkers.isExplicit(player.getMediaItemAt(it)) }
+        return manual to explicit
+    }
+
     /**
-     * Al terminar el último elemento añadido a mano, la reproducción se detiene
-     * ahí en vez de continuar con el contexto de la biblioteca.
+     * Al terminar el último elemento visible de la caja (manuales o lista
+     * reproducida), la reproducción se detiene ahí en vez de continuar con el
+     * contexto invisible de la biblioteca.
      */
     private fun updatePauseAtEnd() {
         if (!::exoPlayer.isInitialized) return
@@ -153,11 +162,9 @@ class PlaybackService : MediaSessionService() {
             exoPlayer.pauseAtEndOfMediaItems = false
             return
         }
-        val currentIsManual = QueueMarkers.isManual(exoPlayer.getMediaItemAt(current))
-        val hasNext = current < count - 1
-        val manualAfter = ((current + 1) until count)
-            .any { QueueMarkers.isManual(exoPlayer.getMediaItemAt(it)) }
-        exoPlayer.pauseAtEndOfMediaItems = currentIsManual && hasNext && !manualAfter
+        val (manual, explicit) = flags(exoPlayer)
+        exoPlayer.pauseAtEndOfMediaItems =
+            QueueModel.pausesAtEndOfBox(manual, explicit, current)
     }
 
     private fun isRemoteItem(item: MediaItem): Boolean {
@@ -184,6 +191,22 @@ class PlaybackService : MediaSessionService() {
 
     private fun nextCandidate(index: Int, count: Int, direction: Int): Int {
         val repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL
+        val (manual, explicit) = flags(exoPlayer)
+        if (QueueModel.hasBox(manual, explicit)) {
+            val visible = QueueModel.visible(manual, explicit, index)
+            // Si toda la línea es visible (lista/manuales solos), se conserva el
+            // comportamiento nativo con aleatorio y repetición.
+            if (visible.size < count) {
+                val target = QueueModel.stepInBox(
+                    manual,
+                    explicit,
+                    index,
+                    direction,
+                    wrap = repeatAll,
+                )
+                return target ?: PlaybackPlanner.NO_INDEX
+            }
+        }
         if (exoPlayer.shuffleModeEnabled) {
             val nav = if (direction > 0) exoPlayer.nextMediaItemIndex
             else exoPlayer.previousMediaItemIndex
@@ -390,41 +413,83 @@ class PlaybackService : MediaSessionService() {
     }
 
     /**
-     * La cola visible (manuales) manda sobre la invisible (biblioteca): con
-     * manuales presentes, "anterior" recorre el orden visible (manuales +
-     * actual) y nunca salta a la canción previa de la biblioteca; en la primera
-     * reinicia. También registra la dirección para saltar no disponibles.
+     * La cola visible (manuales y listas reproducidas) manda sobre la invisible
+     * (biblioteca): cuando una caja convive con contexto invisible, "anterior" y
+     * "siguiente" recorren solo esa caja y nunca entran en la biblioteca. Al
+     * terminar la caja, "siguiente" no hace nada y "anterior" reinicia.
+     * Si toda la línea es visible o es solo contexto, se delega en el reproductor.
      */
     private fun boxAwarePlayer(delegate: Player): Player = object : ForwardingPlayer(delegate) {
         override fun seekToPrevious() {
             requestedDirection = -1
-            if (!previousInBox()) super.seekToPrevious()
+            if (!moveInBox(-1)) super.seekToPrevious()
         }
 
         override fun seekToPreviousMediaItem() {
             requestedDirection = -1
-            if (!previousInBox()) super.seekToPreviousMediaItem()
+            if (!moveInBox(-1)) super.seekToPreviousMediaItem()
         }
 
         override fun seekToNext() {
             requestedDirection = 1
-            super.seekToNext()
+            if (!moveInBox(1)) super.seekToNext()
         }
 
         override fun seekToNextMediaItem() {
             requestedDirection = 1
-            super.seekToNextMediaItem()
+            if (!moveInBox(1)) super.seekToNextMediaItem()
         }
 
-        private fun previousInBox(): Boolean {
-            val manuals = (0 until mediaItemCount)
-                .filter { QueueMarkers.isManual(getMediaItemAt(it)) }
-            if (manuals.isEmpty()) return false
+        override fun play() {
+            // Tras pausar al final de la caja, reanudar no debe entrar en el
+            // contexto invisible que queda detrás: se repite la pista actual.
+            if (restartAtBoxEnd()) return
+            super.play()
+        }
+
+        private fun restartAtBoxEnd(): Boolean {
+            val count = mediaItemCount
             val current = currentMediaItemIndex
-            val visible = (manuals + current).distinct().sorted()
-            val position = visible.indexOf(current)
-            val target = visible.getOrNull(position - 1)
+            if (count <= 0 || current !in 0 until count) return false
+            val duration = duration
+            if (duration == C.TIME_UNSET || duration <= 0L) return false
+            if (currentPosition < duration - 250L) return false
+            val manualFlags = (0 until count).map { QueueMarkers.isManual(getMediaItemAt(it)) }
+            val explicitFlags = (0 until count).map { QueueMarkers.isExplicit(getMediaItemAt(it)) }
+            if (!QueueModel.hasBox(manualFlags, explicitFlags)) return false
+            val visible = QueueModel.visible(manualFlags, explicitFlags, current)
+            if (visible.size >= count) return false
+            val last = visible.lastOrNull() ?: return false
+            if (current != last || last >= count - 1) return false
+            seekTo(0L)
+            super.play()
+            return true
+        }
+
+        /** Devuelve true si la caja gestionó el salto (incluido el no-op al final). */
+        private fun moveInBox(direction: Int): Boolean {
+            val count = mediaItemCount
+            if (count <= 0) return false
+            val current = currentMediaItemIndex
+            if (current !in 0 until count) return false
+            val manualFlags = (0 until count).map { QueueMarkers.isManual(getMediaItemAt(it)) }
+            val explicitFlags = (0 until count).map { QueueMarkers.isExplicit(getMediaItemAt(it)) }
+            if (!QueueModel.hasBox(manualFlags, explicitFlags)) return false
+            val visible = QueueModel.visible(manualFlags, explicitFlags, current)
+            // Toda la línea es visible: aleatorio y repetición nativos siguen mandando.
+            if (visible.size >= count) return false
+            val target = QueueModel.stepInBox(
+                manualFlags,
+                explicitFlags,
+                current,
+                direction,
+                wrap = repeatMode == Player.REPEAT_MODE_ALL,
+            )
             if (target == null) {
+                if (direction < 0) seekTo(0L)
+                return true
+            }
+            if (target == current) {
                 seekTo(0L)
             } else {
                 seekTo(target, 0L)

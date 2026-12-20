@@ -4,7 +4,6 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.alvaro.musicly.MusiclyApp
-import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.metadata.LyricsRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -32,7 +31,4 @@ class NowPlayingViewModel(application: Application) : AndroidViewModel(applicati
         if (song.isCloudStreaming) return null
         return lyricsRepository.load(song)
     }
-
-    /** Biblioteca completa, para el anterior/siguiente cuando la cola no tiene vecinos. */
-    suspend fun allSongs(): List<Song> = app.database.songDao().allOnceOrdered()
 }
