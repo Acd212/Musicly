@@ -60,19 +60,24 @@ object QueueModel {
     )
 
     /**
-     * Considera manuales todos los elementos marcados (reproducidos, actual y
-     * pendientes). Si toda la cola es manual se vacía y se detiene; si la
-     * actual es manual pero hay contexto, se conserva sonando y se quitan los
-     * demás manuales.
+     * Plan para «Vaciar cola»: qué índices quitar y si hay que detener la reproducción.
+     * Cuenta como vaciable lo manual y lo explícito (lista reproducida).
      */
-    fun clearManual(manualFlags: List<Boolean>, currentIndex: Int): ClearPlan {
-        val manual = manualFlags.indices.filter { manualFlags[it] }
-        if (manual.isEmpty()) return ClearPlan(emptyList(), false)
-        if (manual.size == manualFlags.size) {
+    fun clearManual(
+        manualFlags: List<Boolean>,
+        explicitFlags: List<Boolean> = emptyList(),
+        currentIndex: Int,
+    ): ClearPlan {
+        val clearable = manualFlags.indices.filter { index ->
+            manualFlags[index] || explicitFlags.getOrElse(index) { false }
+        }
+        if (clearable.isEmpty()) return ClearPlan(emptyList(), false)
+        if (clearable.size == manualFlags.size) {
             return ClearPlan(manualFlags.indices.toList(), stopPlayback = true)
         }
-        val currentIsManual = currentIndex in manualFlags.indices && manualFlags[currentIndex]
-        val remove = if (currentIsManual) manual.filter { it != currentIndex } else manual
+        val currentIsClearable = currentIndex in manualFlags.indices &&
+            (manualFlags[currentIndex] || explicitFlags.getOrElse(currentIndex) { false })
+        val remove = if (currentIsClearable) clearable.filter { it != currentIndex } else clearable
         return ClearPlan(remove, stopPlayback = false)
     }
 }

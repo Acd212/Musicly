@@ -154,4 +154,31 @@ class QueueModelTest {
         val explicit = listOf(false, true, false)
         assertEquals(1, QueueModel.insertIndex(manual, explicit, currentIndex = 0, atFront = true))
     }
+
+    @Test
+    fun `vaciar cola con una lista completa detiene la reproduccion`() {
+        val manual = listOf(false, false, false, false)
+        val explicit = listOf(true, true, true, true)
+        val plan = QueueModel.clearManual(manual, explicit, currentIndex = 1)
+        assertEquals(listOf(0, 1, 2, 3), plan.indices)
+        assertTrue(plan.stopPlayback)
+    }
+
+    @Test
+    fun `vaciar cola conserva la actual explicita si hay contexto`() {
+        val manual = listOf(false, false, false, false)
+        val explicit = listOf(true, false, true, false)
+        val plan = QueueModel.clearManual(manual, explicit, currentIndex = 2)
+        assertEquals(listOf(0), plan.indices)
+        assertFalse(plan.stopPlayback)
+    }
+
+    @Test
+    fun `vaciar cola mezcla manuales y explicitos sin contexto`() {
+        val manual = listOf(false, true, false, false)
+        val explicit = listOf(true, false, true, true)
+        val plan = QueueModel.clearManual(manual, explicit, currentIndex = 0)
+        assertEquals(listOf(0, 1, 2, 3), plan.indices)
+        assertTrue(plan.stopPlayback)
+    }
 }

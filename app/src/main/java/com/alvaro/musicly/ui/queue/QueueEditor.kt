@@ -16,9 +16,13 @@ object QueueEditor {
     fun pendingManualIndices(player: Player): List<Int> =
         QueueModel.pendingManual(manualFlags(player), player.currentMediaItemIndex)
 
-    /** Índices manuales (reproducidos, actual y pendientes) a quitar al vaciar. */
+    /** Índices manuales o explícitos (lista reproducida) a quitar al vaciar. */
     fun clearPlan(player: Player): QueueModel.ClearPlan =
-        QueueModel.clearManual(manualFlags(player), player.currentMediaItemIndex)
+        QueueModel.clearManual(
+            manualFlags(player),
+            explicitFlags(player),
+            player.currentMediaItemIndex,
+        )
 
     /**
      * Añade elementos manuales tras la canción actual.
