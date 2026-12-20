@@ -34,6 +34,7 @@ object QueueEditor {
         }
         val index = QueueModel.insertIndex(
             manualFlags(player),
+            explicitFlags(player),
             player.currentMediaItemIndex,
             atFront,
         )
@@ -43,4 +44,7 @@ object QueueEditor {
 
     private fun manualFlags(player: Player): List<Boolean> =
         (0 until player.mediaItemCount).map { QueueMarkers.isManual(player.getMediaItemAt(it)) }
+
+    private fun explicitFlags(player: Player): List<Boolean> =
+        (0 until player.mediaItemCount).map { QueueMarkers.isExplicit(player.getMediaItemAt(it)) }
 }

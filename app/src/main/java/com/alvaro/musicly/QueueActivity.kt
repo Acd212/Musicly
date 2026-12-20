@@ -196,8 +196,11 @@ class QueueActivity : BaseActivity() {
         val manualFlags = (0 until player.mediaItemCount).map { index ->
             QueueMarkers.isManual(player.getMediaItemAt(index))
         }
+        val explicitFlags = (0 until player.mediaItemCount).map { index ->
+            QueueMarkers.isExplicit(player.getMediaItemAt(index))
+        }
         val currentIndex = player.currentMediaItemIndex
-        val entries = QueueModel.visible(manualFlags, currentIndex).map { index ->
+        val entries = QueueModel.visible(manualFlags, explicitFlags, currentIndex).map { index ->
             val item = player.getMediaItemAt(index)
             val mediaKey = item.mediaId
             val isYouTube = mediaKey.startsWith("yt:")
