@@ -46,6 +46,63 @@ object QueueModel {
         return index
     }
 
+    /**
+     * Hay una cola visible propia (manuales o lista reproducida) que debe tener
+     * prioridad sobre el contexto invisible de la biblioteca.
+     */
+    fun hasBox(
+        manualFlags: List<Boolean>,
+        explicitFlags: List<Boolean> = emptyList(),
+    ): Boolean =
+        manualFlags.any { it } || explicitFlags.any { it }
+
+    /** Índice visible anterior o posterior a [currentIndex], sin salir de la caja. */
+    fun stepInBox(
+        manualFlags: List<Boolean>,
+        explicitFlags: List<Boolean> = emptyList(),
+        currentIndex: Int,
+        direction: Int,
+        wrap: Boolean = false,
+    ): Int? {
+        if (direction == 0) return null
+        val visible = visible(manualFlags, explicitFlags, currentIndex)
+        val position = visible.indexOf(currentIndex)
+        if (position < 0) return null
+        val raw = position + direction
+        if (raw in visible.indices) return visible[raw]
+        if (!wrap || visible.isEmpty()) return null
+        val wrapped = ((raw % visible.size) + visible.size) % visible.size
+        return visible[wrapped]
+    }
+
+    fun nextInBox(
+        manualFlags: List<Boolean>,
+        explicitFlags: List<Boolean> = emptyList(),
+        currentIndex: Int,
+        wrap: Boolean = false,
+    ): Int? = stepInBox(manualFlags, explicitFlags, currentIndex, 1, wrap)
+
+    fun previousInBox(
+        manualFlags: List<Boolean>,
+        explicitFlags: List<Boolean> = emptyList(),
+        currentIndex: Int,
+        wrap: Boolean = false,
+    ): Int? = stepInBox(manualFlags, explicitFlags, currentIndex, -1, wrap)
+
+    /**
+     * Al terminar el último elemento visible de una caja que tiene contexto
+     * invisible detrás, la reproducción automática debe parar ahí.
+     */
+    fun pausesAtEndOfBox(
+        manualFlags: List<Boolean>,
+        explicitFlags: List<Boolean> = emptyList(),
+        currentIndex: Int,
+    ): Boolean {
+        if (!hasBox(manualFlags, explicitFlags)) return false
+        val last = visible(manualFlags, explicitFlags, currentIndex).lastOrNull() ?: return false
+        return currentIndex == last && last < manualFlags.lastIndex
+    }
+
     /** Un elemento se puede arrastrar si no cruza la canción actual. */
     fun canMove(from: Int, to: Int, currentIndex: Int): Boolean {
         if (from == to || from < 0 || to < 0) return false
