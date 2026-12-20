@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.app.PendingIntent
 import android.media.AudioManager
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -21,13 +23,20 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
 import com.alvaro.musicly.MusiclyApp
+import com.alvaro.musicly.NowPlayingActivity
 import com.alvaro.musicly.R
 import com.alvaro.musicly.data.cloud.buildPlaybackDataSourceFactory
 import com.alvaro.musicly.data.local.Song
 import com.alvaro.musicly.data.youtube.YouTubeHttp
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -236,17 +245,38 @@ class PlaybackService : MediaSessionService() {
      * El servicio sigue exportado para controles del sistema, Bluetooth y
      * Android Auto, pero solo esos controladores pueden conectarse.
      */
+    private val closeCommand = SessionCommand(ACTION_CLOSE, Bundle.EMPTY)
+
     private val sessionCallback = object : MediaSession.Callback {
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult =
             if (isTrustedController(controller.packageName)) {
-                MediaSession.ConnectionResult.AcceptedResultBuilder(session).build()
+                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                    .buildUpon()
+                    .add(closeCommand)
+                    .build()
+                MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(sessionCommands)
+                    .build()
             } else {
                 Log.w(TAG, "Controlador rechazado: ${controller.packageName}")
                 MediaSession.ConnectionResult.reject()
             }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_CLOSE) {
+                closePlayback()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+        }
     }
 
     override fun onCreate() {
@@ -287,8 +317,22 @@ class PlaybackService : MediaSessionService() {
 
         registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
 
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, NowPlayingActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val closeButton = CommandButton.Builder()
+            .setSessionCommand(closeCommand)
+            .setDisplayName(getString(R.string.close_player))
+            .setIconResId(R.drawable.ic_close)
+            .build()
         mediaSession = MediaSession.Builder(this, boxAwarePlayer(player))
             .setCallback(sessionCallback)
+            .setSessionActivity(openAppIntent)
+            .setCustomLayout(listOf(closeButton))
             .build()
 
         observeCloudEnvironment()
@@ -397,6 +441,15 @@ class PlaybackService : MediaSessionService() {
         return name == this.packageName || name in TRUSTED_CONTROLLERS
     }
 
+    /** Cierra la reproducción como la X del mini-reproductor: pausa y vacía la cola. */
+    private fun closePlayback() {
+        val player = mediaSession?.player ?: return
+        player.pause()
+        player.clearMediaItems()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     // --- Efectos de sonido ---------------------------------------------------
 
     fun effects(): PlaybackEffects = effects
@@ -445,6 +498,7 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         private const val TAG = "MusiclySession"
+        private const val ACTION_CLOSE = "com.alvaro.musicly.action.CLOSE_PLAYBACK"
 
         /** Controladores del sistema que deben seguir funcionando. */
         private val TRUSTED_CONTROLLERS = setOf(

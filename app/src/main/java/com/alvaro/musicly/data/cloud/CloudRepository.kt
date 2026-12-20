@@ -10,6 +10,7 @@ import com.alvaro.musicly.data.local.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Sincroniza carpetas públicas de Google Drive con la biblioteca local:
@@ -309,7 +310,20 @@ class CloudRepository(
                 ),
             )
         }
+        repairMissingDurations(link.linkId)
         return audios.size
+    }
+
+    /** Completa la duración de copias descargadas antiguas que se guardaron sin ella. */
+    private suspend fun repairMissingDurations(linkId: String) {
+        val rows = cloudDao.linkSongsOnce(linkId).filter {
+            it.isCloudDownloaded && it.durationMs <= 0L && it.filePath != null
+        }
+        for (row in rows) {
+            val file = row.filePath?.let(::File) ?: continue
+            val duration = AudioDuration.of(file)
+            if (duration > 0L) cloudDao.upsertSong(row.copy(durationMs = duration))
+        }
     }
 
     /** Canciones en streaming de una carpeta y todas sus subcarpetas. */

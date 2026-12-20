@@ -20,6 +20,7 @@ class CloudMediaSaver(private val context: Context) {
         val path: String?,
         val contentUri: String,
         val mediaId: Long,
+        val durationMs: Long = 0L,
     )
 
     private val resolver get() = context.contentResolver
@@ -102,7 +103,12 @@ class CloudMediaSaver(private val context: Context) {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
             "${baseSegments.joinToString("/")}/${if (dir.isBlank()) "" else "$dir/"}$name",
         ).absolutePath
-        return SavedAudio(path = path, contentUri = uri.toString(), mediaId = mediaId)
+        return SavedAudio(
+            path = path,
+            contentUri = uri.toString(),
+            mediaId = mediaId,
+            durationMs = queryDuration(uri),
+        )
     }
 
     private fun saveLegacy(
@@ -136,8 +142,24 @@ class CloudMediaSaver(private val context: Context) {
         } else {
             Uri.fromFile(target).toString()
         }
-        return SavedAudio(path = target.absolutePath, contentUri = contentUri, mediaId = mediaId)
+        val durationMs = if (found != null) {
+            queryDuration(ContentUris.withAppendedId(collection, found.first))
+        } else {
+            AudioDuration.of(target)
+        }
+        return SavedAudio(
+            path = target.absolutePath,
+            contentUri = contentUri,
+            mediaId = mediaId,
+            durationMs = durationMs,
+        )
     }
+
+    private fun queryDuration(uri: Uri): Long = runCatching {
+        resolver.query(uri, arrayOf(MediaStore.Audio.Media.DURATION), null, null, null)?.use {
+            if (it.moveToFirst()) it.getLong(0) else 0L
+        }
+    }.getOrNull() ?: 0L
 
     private fun uniqueScopedName(relPath: String, base: String, ext: String): String {
         val existing = mutableSetOf<String>()

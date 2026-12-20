@@ -189,6 +189,8 @@ class CloudDownloadService : Service() {
             }
             if (!app.networkMonitor.isOnlineNow) throw CloudException(CloudException.Kind.OFFLINE)
             val saved = saver.save(temp, relativeDir, baseName, extension, mime)
+            // La fila de streaming no trae duración: se toma del archivo ya descargado.
+            val durationMs = AudioDuration.of(temp).takeIf { it > 0L } ?: saved.durationMs
 
             var tagsTitle = song.title
             var tagsArtist = song.artist
@@ -224,6 +226,7 @@ class CloudDownloadService : Service() {
                 artist = tagsArtist.ifBlank { getString(R.string.unknown_artist) },
                 album = tagsAlbum.ifBlank { getString(R.string.unknown_album) },
                 albumId = tagsAlbumId,
+                durationMs = if (durationMs > 0L) durationMs else song.durationMs,
                 genre = tagsGenre,
                 year = tagsYear,
                 trackNumber = tagsTrack,
