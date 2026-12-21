@@ -241,9 +241,9 @@
     <string name="metadata_cover_available">Descargar y guardar portada</string>
 
     <string name="back">Volver</string>
-    <string name="youtube_title">YouTube</string>
-    <string name="youtube_search_hint">Buscar en YouTube</string>
-    <string name="youtube_search_action">Buscar en YouTube</string>
+    <string name="youtube_title">YouTube Music</string>
+    <string name="youtube_search_hint">Buscar en YouTube Music</string>
+    <string name="youtube_search_action">Buscar en YouTube Music</string>
     <string name="youtube_idle_title">Busca música en YouTube</string>
     <string name="youtube_idle_body">Escribe un título o artista y reproduce el audio en streaming. En esta fase no se descarga nada.</string>
     <string name="youtube_no_results_title">Sin resultados</string>
@@ -261,6 +261,35 @@
     <string name="play_all">Reproducir lista completa</string>
     <string name="play_all_skipped">%1$d elemento(s) no se pudieron preparar y se omitieron</string>
     <string name="youtube_play_error_queue">No se pudo preparar ninguna canción de la lista</string>
+
+    <!-- YouTube Music (modo invitado) -->
+    <string name="ytmusic_tab_home">Inicio</string>
+    <string name="ytmusic_tab_explore">Explorar</string>
+    <string name="ytmusic_tab_library">Biblioteca</string>
+    <string name="ytmusic_tab_search">Buscar</string>
+    <string name="ytmusic_filter_songs">Canciones</string>
+    <string name="ytmusic_filter_videos">Vídeos</string>
+    <string name="ytmusic_filter_albums">Álbumes</string>
+    <string name="ytmusic_filter_playlists">Listas</string>
+    <string name="ytmusic_filter_artists">Artistas</string>
+    <string name="ytmusic_idle_title">YouTube Music</string>
+    <string name="ytmusic_idle_body">Explora tendencias y busca canciones, álbumes, listas y artistas.</string>
+    <string name="ytmusic_search_idle_title">Busca en YouTube Music</string>
+    <string name="ytmusic_search_idle_body">Escribe el nombre de una canción, álbum, lista o artista.</string>
+    <string name="ytmusic_search_no_results">No hay resultados para «%1$s».</string>
+    <string name="ytmusic_library_empty_title">Aún no hay descargas</string>
+    <string name="ytmusic_library_empty_body">Las canciones que descargues desde YouTube Music aparecerán aquí.</string>
+    <string name="ytmusic_library_missing_file">El archivo descargado ya no está disponible.</string>
+    <string name="ytmusic_empty_title">Nada que mostrar</string>
+    <string name="ytmusic_empty_body">YouTube Music no devolvió contenido. Inténtalo de nuevo.</string>
+    <string name="ytmusic_error_title">No se pudo cargar</string>
+    <string name="ytmusic_error_network">Sin conexión o YouTube Music no responde. Comprueba tu red e inténtalo de nuevo.</string>
+    <string name="ytmusic_error_load">Error de YouTube Music: %1$s</string>
+    <string name="ytmusic_detail_empty_title">Sin pistas</string>
+    <string name="ytmusic_detail_empty_body">Esta página no tiene canciones disponibles.</string>
+    <string name="ytmusic_play_all">Reproducir todo</string>
+    <string name="ytmusic_preparing_all">Preparando la lista…</string>
+    <string name="ytmusic_trending_title">Tendencias</string>
     <string name="settings_check_updates_title">Buscar actualización</string>
     <string name="settings_check_updates_body">Comprueba si hay una versión nueva publicada en GitHub.</string>
     <string name="update_checking">Comprobando…</string>

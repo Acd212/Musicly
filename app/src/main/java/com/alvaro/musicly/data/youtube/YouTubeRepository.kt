@@ -3,6 +3,7 @@ package com.alvaro.musicly.data.youtube
 import com.alvaro.musicly.data.network.SafeUrls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
@@ -12,6 +13,7 @@ import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.YoutubeService
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingMusicLinkHandlerFactory
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -38,6 +40,27 @@ class YouTubeRepository(
         )
         val info = SearchInfo.getInfo(service, queryHandler)
         info.relatedItems.mapNotNull { item -> (item as? StreamInfoItem)?.toYouTubeVideo() }
+    }
+
+    /**
+     * Resultados del buscador de YouTube Music para un filtro musical
+     * (`music_songs`, `music_albums`, `music_artists`...). Se devuelven tal cual
+     * para que el llamador los adapte a su modelo.
+     */
+    suspend fun searchMusicItems(query: String, filter: String): List<InfoItem> =
+        withContext(Dispatchers.IO) {
+            val queryHandler = service.searchQHFactory.fromQuery(query, listOf(filter), "")
+            SearchInfo.getInfo(service, queryHandler).relatedItems
+        }
+
+    /** Tendencias musicales (charts de YouTube) usadas como respaldo de Inicio. */
+    suspend fun trendingMusic(): List<YouTubeVideo> = withContext(Dispatchers.IO) {
+        val kiosk = service.kioskList.getExtractorById(
+            YoutubeTrendingMusicLinkHandlerFactory.KIOSK_ID,
+            null,
+        )
+        kiosk.fetchPage()
+        kiosk.initialPage.items.mapNotNull { (it as? StreamInfoItem)?.toYouTubeVideo() }
     }
 
     /**
@@ -89,7 +112,7 @@ class YouTubeRepository(
         else -> 2
     }
 
-    private fun StreamInfoItem.toYouTubeVideo(): YouTubeVideo? {
+    internal fun StreamInfoItem.toYouTubeVideo(): YouTubeVideo? {
         val videoUrl = url ?: return null
         val videoId = runCatching { service.streamLHFactory.getId(videoUrl) }.getOrNull()
             ?: return null

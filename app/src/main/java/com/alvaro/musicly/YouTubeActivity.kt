@@ -12,29 +12,33 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import com.alvaro.musicly.ui.common.BaseActivity
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.alvaro.musicly.data.metadata.AlbumArtLoader
-import com.alvaro.musicly.data.youtube.YouTubeAudio
+import com.alvaro.musicly.data.youtube.YouTubeRepository
 import com.alvaro.musicly.data.youtube.YouTubeVideo
+import com.alvaro.musicly.data.ytmusic.YtMusicCard
+import com.alvaro.musicly.data.ytmusic.YtMusicDownloaded
+import com.alvaro.musicly.data.ytmusic.YtMusicSearchFilter
+import com.alvaro.musicly.data.ytmusic.YtMusicSong
 import com.alvaro.musicly.databinding.ActivityYoutubeBinding
-import com.alvaro.musicly.ui.downloads.DownloadRequestDialog
 import com.alvaro.musicly.playback.PlaybackService
-import com.alvaro.musicly.playback.QueueMarkers
+import com.alvaro.musicly.ui.common.BaseActivity
 import com.alvaro.musicly.ui.common.MiniPlayerCoverLoader
-import com.alvaro.musicly.ui.queue.QueueEditor
-import com.alvaro.musicly.ui.youtube.YouTubeAdapter
+import com.alvaro.musicly.ui.downloads.DownloadRequestDialog
+import com.alvaro.musicly.ui.youtube.YtMusicContent
+import com.alvaro.musicly.ui.youtube.YtMusicListAdapter
+import com.alvaro.musicly.ui.youtube.YtMusicRow
+import com.alvaro.musicly.ui.youtube.YtMusicTab
+import com.alvaro.musicly.ui.youtube.YouTubePlayback
 import com.alvaro.musicly.ui.youtube.YouTubeUiState
 import com.alvaro.musicly.ui.youtube.YouTubeViewModel
 import com.google.android.material.snackbar.Snackbar
@@ -42,23 +46,25 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.resume
 
+/**
+ * YouTube Music (modo invitado): Inicio, Explorar, Biblioteca de descargadas
+ * y Buscar. La reproducción y las descargas usan la infraestructura existente.
+ */
 class YouTubeActivity : BaseActivity() {
 
     private lateinit var binding: ActivityYoutubeBinding
     private val viewModel: YouTubeViewModel by viewModels()
-    private lateinit var adapter: YouTubeAdapter
+    private lateinit var adapter: YtMusicListAdapter
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var resolveJob: Job? = null
-    private var lastQuery: String = ""
+    private var destroyed = false
 
     private val settings by lazy { (application as MusiclyApp).settings }
     private val downloadRepository by lazy { (application as MusiclyApp).downloadRepository }
+    private val youTubeRepository: YouTubeRepository by lazy { (application as MusiclyApp).youTubeRepository }
     private var pendingDownloadVideo: YouTubeVideo? = null
 
     private val writePermissionLauncher = registerForActivityResult(
@@ -96,13 +102,6 @@ class YouTubeActivity : BaseActivity() {
         override fun onRepeatModeChanged(repeatMode: Int) = updateMiniPlayer()
 
         override fun onPlayerError(error: PlaybackException) {
-            val cause = error.cause
-            if (cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
-                android.util.Log.w(
-                    "MusiclyYT",
-                    "HTTP ${cause.responseCode} body=${cause.responseBody?.toString(Charsets.UTF_8)}",
-                )
-            }
             // Durante la resolución ya se gestiona el error con reintento/aviso.
             if (resolveJob?.isActive == true) return
             val message = when (error.errorCode) {
@@ -124,11 +123,43 @@ class YouTubeActivity : BaseActivity() {
         setContentView(binding.root)
 
         binding.toolbar.setNavigationOnClickListener { finish() }
+        binding.toolbar.inflateMenu(R.menu.menu_ytmusic_actions)
+        binding.toolbar.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.action_queue -> {
+                    startActivity(Intent(this, QueueActivity::class.java))
+                    true
+                }
+                R.id.action_add_all_to_queue -> {
+                    addAllLibraryToQueue()
+                    true
+                }
+                R.id.action_downloads -> {
+                    startActivity(Intent(this, DownloadsActivity::class.java))
+                    true
+                }
+                R.id.action_history -> {
+                    startActivity(Intent(this, HistoryActivity::class.java))
+                    true
+                }
+                R.id.action_settings -> {
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                    true
+                }
+                else -> false
+            }
+        }
 
-        adapter = YouTubeAdapter(
-            onClick = ::resolveAndPlay,
-            onDownloadClick = ::onDownloadClick,
-            onQueueClick = ::resolveAndEnqueue,
+        adapter = YtMusicListAdapter(
+            onSongClick = ::resolveAndPlay,
+            onSongQueue = ::resolveAndEnqueue,
+            onSongDownload = { onDownloadClick(it.toYouTubeVideo()) },
+            onCardClick = ::openDetail,
+            onDownloadedClick = ::playDownloaded,
+            onPlayAll = {},
+            scope = lifecycleScope,
+            albumArtLoader = albumArtLoader,
+            onDownloadedQueue = ::enqueueDownloaded,
         )
         binding.resultList.adapter = adapter
 
@@ -142,12 +173,33 @@ class YouTubeActivity : BaseActivity() {
             }
         }
         binding.searchInput.doAfterTextChanged { text ->
-            if (text.isNullOrBlank() && lastQuery.isNotEmpty()) {
-                lastQuery = ""
+            if (text.isNullOrBlank() && viewModel.state.value.searchQuery.isNotEmpty()) {
                 viewModel.cancelSearch()
             }
         }
-        binding.retryButton.setOnClickListener { viewModel.search(lastQuery) }
+        binding.filterChips.setOnCheckedStateChangeListener { _, checkedIds ->
+            val filter = when (checkedIds.firstOrNull()) {
+                R.id.chipVideos -> YtMusicSearchFilter.VIDEOS
+                R.id.chipAlbums -> YtMusicSearchFilter.ALBUMS
+                R.id.chipPlaylists -> YtMusicSearchFilter.PLAYLISTS
+                R.id.chipArtists -> YtMusicSearchFilter.ARTISTS
+                R.id.chipSongs -> YtMusicSearchFilter.SONGS
+                else -> return@setOnCheckedStateChangeListener
+            }
+            viewModel.setFilter(filter)
+        }
+        binding.retryButton.setOnClickListener { viewModel.retry() }
+
+        binding.bottomNav.setOnItemSelectedListener { item ->
+            val tab = when (item.itemId) {
+                R.id.nav_explore -> YtMusicTab.EXPLORE
+                R.id.nav_library -> YtMusicTab.LIBRARY
+                R.id.nav_search -> YtMusicTab.SEARCH
+                else -> YtMusicTab.HOME
+            }
+            viewModel.selectTab(tab)
+            true
+        }
 
         binding.miniPlayer.miniPlayPause.setOnClickListener {
             val player = controller ?: return@setOnClickListener
@@ -187,6 +239,7 @@ class YouTubeActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         resolveJob?.cancel()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -197,9 +250,14 @@ class YouTubeActivity : BaseActivity() {
 
     private fun connectController() {
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        controllerFuture = MediaController.Builder(this, token).buildAsync()
-        controllerFuture?.addListener({
-            controller = controllerFuture?.get()?.also { it.addListener(playerListener) }
+        val future = MediaController.Builder(this, token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            if (destroyed) {
+                runCatching { MediaController.releaseFuture(future) }
+                return@addListener
+            }
+            controller = future.get()?.also { it.addListener(playerListener) }
             updateMiniPlayer()
         }, ContextCompat.getMainExecutor(this))
     }
@@ -231,7 +289,6 @@ class YouTubeActivity : BaseActivity() {
             binding.searchInput.requestFocus()
             return
         }
-        lastQuery = query
         hideKeyboard()
         viewModel.search(query)
     }
@@ -251,98 +308,156 @@ class YouTubeActivity : BaseActivity() {
     }
 
     private fun render(state: YouTubeUiState) {
-        when (state) {
-            is YouTubeUiState.Idle -> {
+        val menuId = when (state.tab) {
+            YtMusicTab.HOME -> R.id.nav_home
+            YtMusicTab.EXPLORE -> R.id.nav_explore
+            YtMusicTab.LIBRARY -> R.id.nav_library
+            YtMusicTab.SEARCH -> R.id.nav_search
+        }
+        if (binding.bottomNav.selectedItemId != menuId) {
+            binding.bottomNav.selectedItemId = menuId
+        }
+        binding.searchContainer.visibility =
+            if (state.tab == YtMusicTab.SEARCH) View.VISIBLE else View.GONE
+
+        val chipId = when (state.searchFilter) {
+            YtMusicSearchFilter.SONGS -> R.id.chipSongs
+            YtMusicSearchFilter.VIDEOS -> R.id.chipVideos
+            YtMusicSearchFilter.ALBUMS -> R.id.chipAlbums
+            YtMusicSearchFilter.PLAYLISTS -> R.id.chipPlaylists
+            YtMusicSearchFilter.ARTISTS -> R.id.chipArtists
+        }
+        if (binding.filterChips.checkedChipId != chipId) {
+            binding.filterChips.check(chipId)
+        }
+
+        val content = when (state.tab) {
+            YtMusicTab.HOME -> state.home
+            YtMusicTab.EXPLORE -> state.explore
+            YtMusicTab.LIBRARY -> state.library
+            YtMusicTab.SEARCH -> state.search
+        }
+        val hasLibrarySongs = state.tab == YtMusicTab.LIBRARY &&
+            (state.library as? YtMusicContent.Ready)?.rows?.any { it is YtMusicRow.Downloaded } == true
+        binding.toolbar.menu.findItem(R.id.action_add_all_to_queue)?.isVisible = hasLibrarySongs
+        renderContent(state, content)
+    }
+
+    private fun renderContent(state: YouTubeUiState, content: YtMusicContent) {
+        when (content) {
+            is YtMusicContent.Idle -> {
                 binding.progress.visibility = View.GONE
                 binding.resultList.visibility = View.GONE
-                binding.statusState.visibility = View.VISIBLE
-                binding.statusTitle.setText(R.string.youtube_idle_title)
-                binding.statusBody.setText(R.string.youtube_idle_body)
-                binding.retryButton.visibility = View.GONE
-                adapter.submitList(emptyList())
+                adapter.submit(emptyList())
+                showStatus(
+                    title = getString(R.string.ytmusic_search_idle_title),
+                    body = getString(R.string.ytmusic_search_idle_body),
+                    showRetry = false,
+                )
             }
-            is YouTubeUiState.Loading -> {
+            is YtMusicContent.Loading -> {
                 binding.progress.visibility = View.VISIBLE
-                binding.retryButton.visibility = View.GONE
+                binding.resultList.visibility = View.GONE
+                binding.statusState.visibility = View.GONE
+                adapter.submit(emptyList())
             }
-            is YouTubeUiState.Success -> {
+            is YtMusicContent.Ready -> {
                 binding.progress.visibility = View.GONE
-                adapter.submitList(state.videos)
-                if (state.videos.isEmpty()) {
+                if (content.rows.isEmpty()) {
                     binding.resultList.visibility = View.GONE
-                    binding.statusState.visibility = View.VISIBLE
-                    binding.statusTitle.setText(R.string.youtube_no_results_title)
-                    binding.statusBody.text = getString(R.string.youtube_no_results_body, state.query)
-                    binding.retryButton.visibility = View.GONE
+                    adapter.submit(emptyList())
+                    when (state.tab) {
+                        YtMusicTab.LIBRARY -> showStatus(
+                            title = getString(R.string.ytmusic_library_empty_title),
+                            body = getString(R.string.ytmusic_library_empty_body),
+                            showRetry = false,
+                        )
+                        YtMusicTab.SEARCH -> showStatus(
+                            title = getString(R.string.youtube_no_results_title),
+                            body = getString(R.string.ytmusic_search_no_results, state.searchQuery),
+                            showRetry = false,
+                        )
+                        else -> showStatus(
+                            title = getString(R.string.ytmusic_empty_title),
+                            body = getString(R.string.ytmusic_empty_body),
+                            showRetry = true,
+                        )
+                    }
                 } else {
                     binding.statusState.visibility = View.GONE
                     binding.resultList.visibility = View.VISIBLE
+                    adapter.submit(content.rows)
                 }
             }
-            is YouTubeUiState.Error -> {
+            is YtMusicContent.Error -> {
                 binding.progress.visibility = View.GONE
                 binding.resultList.visibility = View.GONE
-                binding.statusState.visibility = View.VISIBLE
-                binding.statusTitle.setText(R.string.youtube_error_title)
-                binding.statusBody.text = state.message
-                binding.retryButton.visibility = View.VISIBLE
+                adapter.submit(emptyList())
+                showStatus(
+                    title = getString(R.string.ytmusic_error_title),
+                    body = content.message,
+                    showRetry = true,
+                )
             }
         }
     }
 
-    private fun resolveAndPlay(video: YouTubeVideo) {
-        val repository = (application as MusiclyApp).youTubeRepository
+    private fun showStatus(title: String, body: String, showRetry: Boolean) {
+        binding.statusState.visibility = View.VISIBLE
+        binding.statusTitle.text = title
+        binding.statusBody.text = body
+        binding.retryButton.visibility = if (showRetry) View.VISIBLE else View.GONE
+    }
+
+    private fun openDetail(card: YtMusicCard) {
+        startActivity(
+            YtMusicDetailActivity.intent(this, card.browseId, card.params, card.title),
+        )
+    }
+
+    private fun resolveAndPlay(song: YtMusicSong) {
+        val video = song.toYouTubeVideo()
         resolveJob?.cancel()
         adapter.setResolving(video.videoId)
-        resolveJob = lifecycleScope.launch {
+        var currentJob: Job? = null
+        currentJob = lifecycleScope.launch {
             try {
-                // YouTube puede rechazar una URL concreta (HTTP 403) de forma
-                // intermitente; una extracción nueva suele funcionar.
-                var attempt = 0
-                while (true) {
-                    val audio = repository.resolveAudio(video)
-                    val started = withTimeoutOrNull(PLAYBACK_TIMEOUT_MS) {
-                        tryPlay(toMediaItem(video, audio))
-                    } ?: false
-                    if (started) {
-                        adapter.setResolving(null)
-                        return@launch
-                    }
-                    attempt++
-                    if (attempt > MAX_RETRIES) {
-                        adapter.setResolving(null)
-                        Snackbar.make(
-                            binding.root,
-                            R.string.youtube_error_playback,
-                            Snackbar.LENGTH_LONG,
-                        ).show()
-                        return@launch
-                    }
+                val player = controller
+                if (player == null) {
+                    clearResolving(currentJob)
+                    return@launch
+                }
+                val started = YouTubePlayback.play(player, youTubeRepository, video)
+                clearResolving(currentJob)
+                if (!started) {
+                    Snackbar.make(
+                        binding.root,
+                        R.string.youtube_error_playback,
+                        Snackbar.LENGTH_LONG,
+                    ).show()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                adapter.setResolving(null)
+                clearResolving(currentJob)
                 Snackbar.make(
                     binding.root,
-                    getString(
-                        R.string.youtube_play_error,
-                        e.message ?: e.javaClass.simpleName,
-                    ),
+                    getString(R.string.youtube_play_error, e.message ?: e.javaClass.simpleName),
                     Snackbar.LENGTH_LONG,
                 ).show()
             }
         }
+        resolveJob = currentJob
     }
 
-    /** Añade un vídeo de YouTube a la cola sin cortar la reproducción actual. */
-    private fun resolveAndEnqueue(video: YouTubeVideo) {
-        val repository = (application as MusiclyApp).youTubeRepository
+    /** Añade una canción de YouTube Music a la cola sin cortar la reproducción actual. */
+    private fun resolveAndEnqueue(song: YtMusicSong) {
+        val video = song.toYouTubeVideo()
         resolveJob?.cancel()
         adapter.setResolving(video.videoId)
-        resolveJob = lifecycleScope.launch {
+        var currentJob: Job? = null
+        currentJob = lifecycleScope.launch {
             try {
-                val audio = repository.resolveAudio(video)
                 val player = controller
                 if (player == null) {
                     Snackbar.make(binding.root, R.string.youtube_error_playback, Snackbar.LENGTH_LONG).show()
@@ -356,10 +471,7 @@ class YouTubeActivity : BaseActivity() {
                         Snackbar.LENGTH_SHORT,
                     ).show()
                 }
-                val started = QueueEditor.addManual(
-                    player,
-                    listOf(toMediaItem(video, audio, manual = true)),
-                )
+                val started = YouTubePlayback.enqueue(player, youTubeRepository, video)
                 if (!started) {
                     Snackbar.make(
                         binding.root,
@@ -376,9 +488,90 @@ class YouTubeActivity : BaseActivity() {
                     Snackbar.LENGTH_LONG,
                 ).show()
             } finally {
-                adapter.setResolving(null)
+                clearResolving(currentJob)
             }
         }
+        resolveJob = currentJob
+    }
+
+    /**
+     * Limpia el spinner de resolución solo si el job que termina es el vigente:
+     * cancelar un job viejo no debe apagar el spinner de uno nuevo.
+     */
+    private fun clearResolving(job: Job?) {
+        if (resolveJob === job || resolveJob?.isActive != true) {
+            adapter.setResolving(null)
+        }
+    }
+
+    private fun playDownloaded(item: YtMusicDownloaded) {
+        val player = controller ?: return
+        if (!YouTubePlayback.savedExists(this, item.filePath)) {
+            Snackbar.make(binding.root, R.string.ytmusic_library_missing_file, Snackbar.LENGTH_LONG).show()
+            return
+        }
+        // Una resolución de streaming pendiente no debe sobrescribir la reproducción local.
+        resolveJob?.cancel()
+        adapter.setResolving(null)
+        player.setMediaItem(YouTubePlayback.localMediaItem(item))
+        player.prepare()
+        player.play()
+    }
+
+    /** Añade una canción descargada a la cola sin cortar la reproducción actual. */
+    private fun enqueueDownloaded(item: YtMusicDownloaded) {
+        val player = controller
+        if (player == null) {
+            Snackbar.make(
+                binding.root,
+                R.string.youtube_error_playback,
+                Snackbar.LENGTH_LONG,
+            ).show()
+            return
+        }
+        if (player.shuffleModeEnabled) {
+            player.shuffleModeEnabled = false
+            Snackbar.make(
+                binding.root,
+                R.string.shuffle_off_for_queue,
+                Snackbar.LENGTH_SHORT,
+            ).show()
+        }
+        val started = YouTubePlayback.enqueueLocal(player, item)
+        if (!started) {
+            Snackbar.make(
+                binding.root,
+                R.string.song_added_to_queue,
+                Snackbar.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    /** Añade todas las canciones de la Biblioteca a la cola en el orden mostrado. */
+    private fun addAllLibraryToQueue() {
+        val player = controller
+        if (player == null) {
+            Snackbar.make(binding.root, R.string.youtube_error_playback, Snackbar.LENGTH_LONG).show()
+            return
+        }
+        val items = (viewModel.state.value.library as? YtMusicContent.Ready)?.rows.orEmpty()
+            .filterIsInstance<YtMusicRow.Downloaded>()
+            .map { it.item }
+        if (items.isEmpty()) return
+        if (player.shuffleModeEnabled) {
+            player.shuffleModeEnabled = false
+            Snackbar.make(
+                binding.root,
+                R.string.shuffle_off_for_queue,
+                Snackbar.LENGTH_SHORT,
+            ).show()
+        }
+        YouTubePlayback.enqueueAllLocal(player, items)
+        Snackbar.make(
+            binding.root,
+            getString(R.string.group_added_to_queue, items.size),
+            Snackbar.LENGTH_SHORT,
+        ).show()
     }
 
     private fun onDownloadClick(video: YouTubeVideo) {
@@ -419,58 +612,8 @@ class YouTubeActivity : BaseActivity() {
         }
     }
 
-    private fun toMediaItem(
-        video: YouTubeVideo,
-        audio: YouTubeAudio,
-        manual: Boolean = false,
-    ): MediaItem {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(video.title)
-            .setArtist(video.uploader)
-            .setDurationMs(video.durationSeconds * 1000)
-            .setArtworkUri(video.thumbnailUrl?.toUri())
-            .setIsPlayable(true)
-            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-            .build()
-        return MediaItem.Builder()
-            .setMediaId("yt:${video.videoId}")
-            .setUri(audio.url)
-            .setMediaMetadata(QueueMarkers.metadata(metadata, manual))
-            .build()
-    }
-
-    /** Prepara el elemento y espera a que esté listo; false si da error antes. */
-    private suspend fun tryPlay(item: MediaItem): Boolean = suspendCancellableCoroutine { cont ->
-        val player = controller
-        if (player == null) {
-            cont.resume(false)
-            return@suspendCancellableCoroutine
-        }
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    player.removeListener(this)
-                    if (cont.isActive) cont.resume(true)
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                player.removeListener(this)
-                if (cont.isActive) cont.resume(false)
-            }
-        }
-        cont.invokeOnCancellation {
-            player.removeListener(listener)
-            player.stop()
-        }
-        player.addListener(listener)
-        player.setMediaItem(item)
-        player.prepare()
-        player.play()
-    }
-
-    private companion object {
-        const val PLAYBACK_TIMEOUT_MS = 25_000L
-        const val MAX_RETRIES = 1
+    companion object {
+        fun intent(context: android.content.Context): Intent =
+            Intent(context, YouTubeActivity::class.java)
     }
 }

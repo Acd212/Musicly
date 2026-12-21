@@ -14,6 +14,7 @@ import com.alvaro.musicly.data.metadata.AutoMetadataResolver
 import com.alvaro.musicly.data.metadata.MetadataRepository
 import com.alvaro.musicly.data.network.SafeUrls
 import com.alvaro.musicly.data.youtube.YouTubeRepository
+import com.alvaro.musicly.data.ytmusic.YtMusicRepository
 import com.alvaro.musicly.playback.PlaybackAvailability
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -133,6 +134,8 @@ class MusiclyApp : Application(), ImageLoaderFactory {
     val metadataRepository: MetadataRepository by lazy { MetadataRepository() }
 
     val youTubeRepository: YouTubeRepository by lazy { YouTubeRepository() }
+
+    val ytMusicRepository: YtMusicRepository by lazy { YtMusicRepository(youTube = youTubeRepository) }
 
     val downloadRepository: DownloadRepository by lazy {
         DownloadRepository(this, database.downloadDao())
