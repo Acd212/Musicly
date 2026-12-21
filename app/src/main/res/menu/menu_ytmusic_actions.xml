@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_queue"
+        android:icon="@drawable/ic_queue_music"
+        android:title="@string/queue_title"
+        app:showAsAction="always" />
+    <item
+        android:id="@+id/action_downloads"
+        android:icon="@drawable/ic_download"
+        android:title="@string/action_downloads"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_add_all_to_queue"
+        android:title="@string/group_add_to_queue"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_history"
+        android:title="@string/history_title"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_settings"
+        android:title="@string/settings_title"
+        app:showAsAction="never" />
+</menu>

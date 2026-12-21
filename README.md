@@ -1,11 +1,12 @@
 # Musicly
 
-Reproductor de música local para Android con búsqueda y descarga de audio de YouTube.
+Reproductor de música local para Android con YouTube Music anónimo, búsqueda y descarga de audio de YouTube.
 
 - Reproduce MP3, FLAC, M4A/AAC, OGG/Opus y WAV desde el almacenamiento (incluida microSD).
 - Biblioteca con búsqueda, favoritos, historial, listas de reproducción (M3U), cola persistente y vista en lista o tarjetas.
 - Edición de etiquetas y carátulas (galería, URL o cámara), búsqueda de metadatos online (MusicBrainz / Cover Art Archive, iTunes y Deezer).
 - Ecualizador, volumen extra hasta 200 %, temporizador de apagado, letras (incrustadas o `.lrc`/`.txt`), velocidad de reproducción.
+- YouTube Music anónimo: Inicio, Explorar, Biblioteca y Buscar (canciones, vídeos, álbumes, listas y artistas), con detalle de álbum/lista/artista, reproducción en cola y descargas.
 - YouTube: búsqueda, streaming de solo audio, cola y descargas de audio en MP3 (LAME) o formato original, con selector de bitrate.
 - Nube (Google Drive): enlaza carpetas públicas, streaming, árbol jerárquico en Carpetas y descarga con disponibilidad offline.
 - Copia de seguridad/restauración de la base de datos y ajustes.
@@ -19,6 +20,34 @@ directa y gestionar la música en cualquier carpeta o microSD. Es un permiso
 amplio, aceptado conscientemente al ser una app personal distribuida por
 sideload. `REQUEST_INSTALL_PACKAGES` se usa solo para el actualizador interno,
 que verifica firma, paquete y versión del APK antes de instalarlo.
+
+### YouTube Music (modo anónimo)
+
+La pantalla de YouTube Music no requiere cuenta ni inicio de sesión y no usa
+cookies. Tiene cuatro pestañas: **Inicio**, **Explorar**, **Biblioteca** y
+**Buscar**.
+
+- **Inicio y Explorar:** descubrimiento anónimo mediante la API web interna de
+  YouTube Music (`WEB_REMIX` de InnerTube), con carruseles horizontales y listas
+  de canciones. Si Inicio falla, se usa el kiosco `trending_music` de NewPipe
+  Extractor como respaldo, con opción de reintentar.
+- **Buscar:** filtros de **Canciones**, **Vídeos**, **Álbumes**, **Listas** y
+  **Artistas**. La búsqueda de canciones y vídeos usa NewPipe Extractor; álbumes,
+  listas y artistas usan InnerTube.
+- **Detalle:** álbumes, listas y artistas tienen pantalla propia con pistas,
+  «Reproducir todo», añadir a cola y descargar.
+- **Reproducción y descargas:** reutilizan la cola, el reproductor y el sistema
+  de descargas existentes (MP3 con LAME o formato original, con bitrate y
+  ubicación configurables). La extracción de audio y las descargas usan NewPipe
+  Extractor.
+- **Biblioteca:** muestra las descargas completadas de YouTube Music y también
+  las canciones locales guardadas en `Music/Musicly` (aunque se limpien las
+  descargas terminadas o se cierre la app). Cada canción muestra su carátula
+  local, se puede reproducir sin conexión y tiene botón para añadir a la cola.
+  En el menú de desbordamiento (⋮) de la Biblioteca aparece **«Añadir todas a la
+  cola»** cuando hay canciones.
+- **Menú superior:** **Cola**, **Descargas** y el desbordamiento con
+  **Historial** y **Ajustes** (además de «Añadir todas a la cola» en Biblioteca).
 
 ### Nube (Google Drive)
 
@@ -60,8 +89,8 @@ scripts/compilar assembleDebug
 scripts/compilar assembleRelease
 ```
 
-El APK queda en `APK/` con la versión en el nombre (`Musicly-3.2.2.apk` en release,
-`Musicly-3.2.2-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
+El APK queda en `APK/` con la versión en el nombre (`Musicly-3.5.apk` en release,
+`Musicly-3.5-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
 
 ## Licencia
 

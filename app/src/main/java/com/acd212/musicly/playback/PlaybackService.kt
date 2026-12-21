@@ -169,6 +169,8 @@ class PlaybackService : MediaSessionService() {
 
     private fun isRemoteItem(item: MediaItem): Boolean {
         val uri = item.localConfiguration?.uri?.toString().orEmpty()
+        val isLocalFile = uri.startsWith("file://") || uri.startsWith("content://")
+        if (isLocalFile) return false
         return uri.startsWith(Song.CLOUD_URI_PREFIX) ||
             item.mediaId.startsWith("yt:") ||
             item.mediaId in PlaybackAvailability.failedKeys.value
@@ -176,15 +178,16 @@ class PlaybackService : MediaSessionService() {
 
     /** Disponibilidad actual de un elemento remoto; los locales siempre lo están. */
     private fun isItemAvailable(item: MediaItem): Boolean {
-        if (item.mediaId in PlaybackAvailability.failedKeys.value) return false
         val uri = item.localConfiguration?.uri?.toString().orEmpty()
+        val isLocalFile = uri.startsWith("file://") || uri.startsWith("content://")
+        if (item.mediaId in PlaybackAvailability.failedKeys.value && !isLocalFile) return false
         return when {
             uri.startsWith(Song.CLOUD_URI_PREFIX) -> {
                 val settings = app.cloudSettings
                 settings.isReady && app.networkMonitor.isOnlineNow &&
                     (settings.apiKey.isNotBlank()) && SongMediaItems.isCloudAvailable(item)
             }
-            item.mediaId.startsWith("yt:") -> app.networkMonitor.isOnlineNow
+            item.mediaId.startsWith("yt:") -> isLocalFile || app.networkMonitor.isOnlineNow
             else -> true
         }
     }
