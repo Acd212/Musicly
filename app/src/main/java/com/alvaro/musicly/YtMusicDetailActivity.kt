@@ -92,6 +92,8 @@ class YtMusicDetailActivity : BaseActivity() {
         binding.toolbar.setNavigationOnClickListener { finish() }
         binding.toolbar.inflateMenu(R.menu.menu_ytmusic_actions)
         binding.toolbar.menu.findItem(R.id.action_add_all_to_queue)?.isVisible = false
+        binding.toolbar.menu.findItem(R.id.action_timer)?.isVisible = false
+        binding.toolbar.menu.findItem(R.id.action_effects)?.isVisible = false
         binding.toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.action_queue -> {
@@ -104,10 +106,6 @@ class YtMusicDetailActivity : BaseActivity() {
                 }
                 R.id.action_history -> {
                     startActivity(Intent(this, HistoryActivity::class.java))
-                    true
-                }
-                R.id.action_settings -> {
-                    startActivity(Intent(this, SettingsActivity::class.java))
                     true
                 }
                 else -> false

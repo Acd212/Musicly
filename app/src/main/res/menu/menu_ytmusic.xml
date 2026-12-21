@@ -13,7 +13,7 @@
         android:icon="@drawable/ic_library_music"
         android:title="@string/ytmusic_tab_library" />
     <item
-        android:id="@+id/nav_search"
-        android:icon="@drawable/ic_search"
-        android:title="@string/ytmusic_tab_search" />
+        android:id="@+id/nav_settings"
+        android:icon="@drawable/ic_settings"
+        android:title="@string/settings_title" />
 </menu>

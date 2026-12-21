@@ -25,6 +25,8 @@ object SafeUrls {
         "i.ytimg.com",
         "img.youtube.com",
         "ytimg.com",
+        // Miniaturas de YouTube Music (yt3.ggpht.com).
+        "ggpht.com",
         // Cover Art Archive redirige las imágenes a su almacenamiento en archive.org.
         "archive.org",
         // Miniaturas de Google Drive (lh3.googleusercontent.com…).
@@ -124,7 +126,11 @@ object SafeUrls {
             if (counter.count > MAX_REDIRECTS + 1) {
                 throw IOException("Demasiadas redirecciones")
             }
-            requireSafe(request.url.toString(), allowedHosts)
+            try {
+                requireSafe(request.url.toString(), allowedHosts)
+            } catch (e: IllegalArgumentException) {
+                throw IOException(e.message ?: "URL no permitida", e)
+            }
             chain.proceed(request)
         }
 

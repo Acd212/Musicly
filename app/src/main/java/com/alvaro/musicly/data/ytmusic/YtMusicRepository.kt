@@ -33,9 +33,8 @@ class YtMusicRepository(
             YtMusicParser.detail(client.browse(browseId, params))
         }
 
-    suspend fun searchSongs(query: String, videos: Boolean): List<YtMusicSong> {
-        val filter = if (videos) YtMusicSearchFilter.VIDEOS else YtMusicSearchFilter.SONGS
-        return youTube.searchMusicItems(query, filter.newPipeFilter)
+    suspend fun searchSongs(query: String): List<YtMusicSong> {
+        return youTube.searchMusicItems(query, YtMusicSearchFilter.SONGS.newPipeFilter)
             .mapNotNull { item ->
                 val stream = item as? StreamInfoItem ?: return@mapNotNull null
                 youTube.run { stream.toYouTubeVideo() }?.let { video ->

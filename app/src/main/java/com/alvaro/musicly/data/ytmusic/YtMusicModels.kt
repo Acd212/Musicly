@@ -5,7 +5,6 @@ import com.alvaro.musicly.data.youtube.YouTubeVideo
 /** Filtros del buscador de YouTube Music (se corresponden con los de NewPipe). */
 enum class YtMusicSearchFilter(val newPipeFilter: String) {
     SONGS("music_songs"),
-    VIDEOS("music_videos"),
     ALBUMS("music_albums"),
     PLAYLISTS("music_playlists"),
     ARTISTS("music_artists"),

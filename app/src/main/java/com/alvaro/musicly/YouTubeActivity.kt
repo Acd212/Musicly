@@ -41,6 +41,7 @@ import com.alvaro.musicly.ui.youtube.YtMusicTab
 import com.alvaro.musicly.ui.youtube.YouTubePlayback
 import com.alvaro.musicly.ui.youtube.YouTubeUiState
 import com.alvaro.musicly.ui.youtube.YouTubeViewModel
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
@@ -142,8 +143,12 @@ class YouTubeActivity : BaseActivity() {
                     startActivity(Intent(this, HistoryActivity::class.java))
                     true
                 }
-                R.id.action_settings -> {
-                    startActivity(Intent(this, SettingsActivity::class.java))
+                R.id.action_effects -> {
+                    startActivity(Intent(this, EffectsActivity::class.java))
+                    true
+                }
+                R.id.action_timer -> {
+                    showSleepTimerDialog()
                     true
                 }
                 else -> false
@@ -179,7 +184,6 @@ class YouTubeActivity : BaseActivity() {
         }
         binding.filterChips.setOnCheckedStateChangeListener { _, checkedIds ->
             val filter = when (checkedIds.firstOrNull()) {
-                R.id.chipVideos -> YtMusicSearchFilter.VIDEOS
                 R.id.chipAlbums -> YtMusicSearchFilter.ALBUMS
                 R.id.chipPlaylists -> YtMusicSearchFilter.PLAYLISTS
                 R.id.chipArtists -> YtMusicSearchFilter.ARTISTS
@@ -191,10 +195,13 @@ class YouTubeActivity : BaseActivity() {
         binding.retryButton.setOnClickListener { viewModel.retry() }
 
         binding.bottomNav.setOnItemSelectedListener { item ->
+            if (item.itemId == R.id.nav_settings) {
+                startActivity(Intent(this, SettingsActivity::class.java))
+                return@setOnItemSelectedListener false
+            }
             val tab = when (item.itemId) {
                 R.id.nav_explore -> YtMusicTab.EXPLORE
                 R.id.nav_library -> YtMusicTab.LIBRARY
-                R.id.nav_search -> YtMusicTab.SEARCH
                 else -> YtMusicTab.HOME
             }
             viewModel.selectTab(tab)
@@ -299,6 +306,39 @@ class YouTubeActivity : BaseActivity() {
         binding.searchInput.clearFocus()
     }
 
+    private fun showSleepTimerDialog() {
+        val service = PlaybackService.instance
+        if (service == null) {
+            Toast.makeText(this, R.string.timer_needs_playback, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val minutes = intArrayOf(5, 10, 15, 30, 60)
+        val active = service.sleepTimerRemainingMs() > 0
+        val options = buildList {
+            if (active) add(getString(R.string.timer_disable))
+            minutes.forEach { add(getString(R.string.timer_minutes, it)) }
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.sleep_timer)
+            .setItems(options.toTypedArray()) { _, which ->
+                if (active && which == 0) {
+                    service.cancelSleepTimer()
+                    Toast.makeText(this, R.string.timer_cancelled, Toast.LENGTH_SHORT).show()
+                } else {
+                    val index = if (active) which - 1 else which
+                    val selected = minutes[index.coerceIn(0, minutes.lastIndex)]
+                    service.setSleepTimer(selected)
+                    Toast.makeText(
+                        this,
+                        getString(R.string.timer_set, selected),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
     private fun observeState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -312,17 +352,15 @@ class YouTubeActivity : BaseActivity() {
             YtMusicTab.HOME -> R.id.nav_home
             YtMusicTab.EXPLORE -> R.id.nav_explore
             YtMusicTab.LIBRARY -> R.id.nav_library
-            YtMusicTab.SEARCH -> R.id.nav_search
         }
         if (binding.bottomNav.selectedItemId != menuId) {
             binding.bottomNav.selectedItemId = menuId
         }
         binding.searchContainer.visibility =
-            if (state.tab == YtMusicTab.SEARCH) View.VISIBLE else View.GONE
+            if (state.tab == YtMusicTab.HOME) View.VISIBLE else View.GONE
 
         val chipId = when (state.searchFilter) {
             YtMusicSearchFilter.SONGS -> R.id.chipSongs
-            YtMusicSearchFilter.VIDEOS -> R.id.chipVideos
             YtMusicSearchFilter.ALBUMS -> R.id.chipAlbums
             YtMusicSearchFilter.PLAYLISTS -> R.id.chipPlaylists
             YtMusicSearchFilter.ARTISTS -> R.id.chipArtists
@@ -331,15 +369,18 @@ class YouTubeActivity : BaseActivity() {
             binding.filterChips.check(chipId)
         }
 
+        val searching = state.searchQuery.isNotBlank()
         val content = when (state.tab) {
-            YtMusicTab.HOME -> state.home
+            YtMusicTab.HOME -> if (searching) state.search else state.home
             YtMusicTab.EXPLORE -> state.explore
             YtMusicTab.LIBRARY -> state.library
-            YtMusicTab.SEARCH -> state.search
         }
         val hasLibrarySongs = state.tab == YtMusicTab.LIBRARY &&
             (state.library as? YtMusicContent.Ready)?.rows?.any { it is YtMusicRow.Downloaded } == true
         binding.toolbar.menu.findItem(R.id.action_add_all_to_queue)?.isVisible = hasLibrarySongs
+        val inLibrary = state.tab == YtMusicTab.LIBRARY
+        binding.toolbar.menu.findItem(R.id.action_timer)?.isVisible = inLibrary
+        binding.toolbar.menu.findItem(R.id.action_effects)?.isVisible = inLibrary
         renderContent(state, content)
     }
 
@@ -372,11 +413,19 @@ class YouTubeActivity : BaseActivity() {
                             body = getString(R.string.ytmusic_library_empty_body),
                             showRetry = false,
                         )
-                        YtMusicTab.SEARCH -> showStatus(
-                            title = getString(R.string.youtube_no_results_title),
-                            body = getString(R.string.ytmusic_search_no_results, state.searchQuery),
-                            showRetry = false,
-                        )
+                        YtMusicTab.HOME -> if (state.searchQuery.isNotBlank()) {
+                            showStatus(
+                                title = getString(R.string.youtube_no_results_title),
+                                body = getString(R.string.ytmusic_search_no_results, state.searchQuery),
+                                showRetry = false,
+                            )
+                        } else {
+                            showStatus(
+                                title = getString(R.string.ytmusic_empty_title),
+                                body = getString(R.string.ytmusic_empty_body),
+                                showRetry = true,
+                            )
+                        }
                         else -> showStatus(
                             title = getString(R.string.ytmusic_empty_title),
                             body = getString(R.string.ytmusic_empty_body),

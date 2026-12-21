@@ -50,15 +50,14 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
         when (tab) {
             YtMusicTab.HOME -> if (_state.value.home is YtMusicContent.Idle) loadHome()
             YtMusicTab.EXPLORE -> if (_state.value.explore is YtMusicContent.Idle) loadExplore()
-            else -> Unit
+            YtMusicTab.LIBRARY -> Unit
         }
     }
 
     fun retry() {
         when (_state.value.tab) {
-            YtMusicTab.HOME -> loadHome()
+            YtMusicTab.HOME -> if (_state.value.searchQuery.isNotBlank()) search(_state.value.searchQuery) else loadHome()
             YtMusicTab.EXPLORE -> loadExplore()
-            YtMusicTab.SEARCH -> if (_state.value.searchQuery.isNotBlank()) search(_state.value.searchQuery)
             YtMusicTab.LIBRARY -> Unit
         }
     }
@@ -147,18 +146,14 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
         searchJob = viewModelScope.launch {
             _state.update {
                 it.copy(
-                    tab = YtMusicTab.SEARCH,
                     search = YtMusicContent.Loading,
                     searchQuery = query,
                     searchFilter = filter,
                 )
             }
             try {
-                val rows: List<YtMusicRow> = if (filter == YtMusicSearchFilter.SONGS ||
-                    filter == YtMusicSearchFilter.VIDEOS
-                ) {
-                    repository.searchSongs(query, videos = filter == YtMusicSearchFilter.VIDEOS)
-                        .map { YtMusicRow.Song(it) }
+                val rows: List<YtMusicRow> = if (filter == YtMusicSearchFilter.SONGS) {
+                    repository.searchSongs(query).map { YtMusicRow.Song(it) }
                 } else {
                     repository.searchCards(query, filter).map { YtMusicRow.Card(it) }
                 }

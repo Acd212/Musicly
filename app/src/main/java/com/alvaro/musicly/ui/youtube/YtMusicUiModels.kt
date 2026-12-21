@@ -5,7 +5,7 @@ import com.alvaro.musicly.data.ytmusic.YtMusicDownloaded
 import com.alvaro.musicly.data.ytmusic.YtMusicSearchFilter
 import com.alvaro.musicly.data.ytmusic.YtMusicSong
 
-/** Filas que entiende la lista de YouTube Music (Inicio, Explorar, Buscar y Biblioteca). */
+/** Filas que entiende la lista de YouTube Music (Inicio, Explorar y Biblioteca; la búsqueda se integra en Inicio). */
 sealed interface YtMusicRow {
     data class Header(val key: String, val title: String) : YtMusicRow
     data class Carousel(val key: String, val cards: List<YtMusicCard>) : YtMusicRow
@@ -20,7 +20,7 @@ sealed interface YtMusicRow {
     ) : YtMusicRow
 }
 
-enum class YtMusicTab { HOME, EXPLORE, LIBRARY, SEARCH }
+enum class YtMusicTab { HOME, EXPLORE, LIBRARY }
 
 sealed interface YtMusicContent {
     data object Idle : YtMusicContent
