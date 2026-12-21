@@ -27,6 +27,11 @@ class SafeUrlsTest {
     }
 
     @Test
+    fun `acepta miniaturas de yt3 ggpht`() {
+        assertTrue(SafeUrls.isSafe("https://yt3.ggpht.com/abc", SafeUrls.COVER_HOSTS))
+    }
+
+    @Test
     fun `rechaza http y esquemas locales`() {
         assertFalse(SafeUrls.isSafe("http://musicbrainz.org/x"))
         assertFalse(SafeUrls.isSafe("file:///data/data/x"))

@@ -266,9 +266,7 @@
     <string name="ytmusic_tab_home">Inicio</string>
     <string name="ytmusic_tab_explore">Explorar</string>
     <string name="ytmusic_tab_library">Biblioteca</string>
-    <string name="ytmusic_tab_search">Buscar</string>
     <string name="ytmusic_filter_songs">Canciones</string>
-    <string name="ytmusic_filter_videos">Vídeos</string>
     <string name="ytmusic_filter_albums">Álbumes</string>
     <string name="ytmusic_filter_playlists">Listas</string>
     <string name="ytmusic_filter_artists">Artistas</string>

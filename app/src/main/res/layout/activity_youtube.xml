@@ -21,8 +21,7 @@
         android:id="@+id/searchContainer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:visibility="gone">
+        android:orientation="vertical">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -87,13 +86,6 @@
                     android:layout_height="wrap_content"
                     android:checked="true"
                     android:text="@string/ytmusic_filter_songs" />
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipVideos"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/ytmusic_filter_videos" />
 
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chipAlbums"
