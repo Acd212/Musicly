@@ -27,6 +27,11 @@ internal object YtMusicParser {
         "musicImmersiveHeaderRenderer",
         "musicDetailHeaderRenderer",
     )
+    private val MIX_HEADER_KEYS = listOf(
+        "musicPlaylistHeaderRenderer",
+        "musicResponsiveHeaderRenderer",
+        "musicDetailHeaderRenderer",
+    )
 
     // ---------------------------------------------------------------- secciones
 
@@ -128,6 +133,93 @@ internal object YtMusicParser {
             title = title,
             artists = artists,
             album = album,
+            durationSeconds = duration,
+            thumbnailUrl = thumbnailUrl(renderer),
+        )
+    }
+
+    // ---------------------------------------------------------------------- mixes
+
+    /**
+     * Detalle de una lista Mix/Radio (`RD...`) desde la respuesta de `next`.
+     *
+     * Recorre de forma tolerante el JSON buscando `playlistPanelRenderer` y
+     * convierte cada `playlistPanelVideoRenderer` en una canción. Si no hay
+     * título de cabecera, se devuelve vacío para que el repositorio decida.
+     */
+    fun mixDetail(root: JsonObject): YtMusicDetail {
+        val header = findFirstRenderer(root, MIX_HEADER_KEYS)
+        val title = mixTitle(root, header)
+        val subtitle = textOf(header?.get("subtitle")).trim()
+
+        val songs = mutableListOf<YtMusicSong>()
+        collectPlaylistPanelSongs(root, songs)
+
+        val uniqueSongs = songs.distinctBy { it.videoId }
+        return YtMusicDetail(
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = header?.let(::thumbnailUrl) ?: uniqueSongs.firstOrNull()?.thumbnailUrl,
+            songs = uniqueSongs,
+        )
+    }
+
+    /** Título del mix: cabecera de cola/lista y, si falta, `title` del panel. */
+    private fun mixTitle(root: JsonObject, header: JsonObject?): String {
+        textOf(header?.get("title")).trim().takeIf { it.isNotEmpty() }?.let { return it }
+        val panel = findFirstRenderer(root, listOf("playlistPanelRenderer"))
+        val panelTitle = panel?.get("title")
+        // El título del panel puede venir como objeto ({runs/simpleText}) o como texto plano.
+        (panelTitle as? JsonPrimitive)?.contentOrNull?.let { return it.trim() }
+        return textOf(panelTitle).trim()
+    }
+
+    private fun collectPlaylistPanelSongs(element: JsonElement, out: MutableList<YtMusicSong>) {
+        when (element) {
+            is JsonObject -> {
+                (element["playlistPanelRenderer"] as? JsonObject)?.let { panel ->
+                    (panel["contents"] as? JsonArray)?.forEach { item ->
+                        val renderer = (item as? JsonObject)
+                            ?.get("playlistPanelVideoRenderer") as? JsonObject
+                            ?: return@forEach
+                        parsePanelVideo(renderer)?.let(out::add)
+                    }
+                }
+                for ((key, value) in element) {
+                    if (key == "playlistPanelRenderer") continue
+                    if (value is JsonObject || value is JsonArray) {
+                        collectPlaylistPanelSongs(value, out)
+                    }
+                }
+            }
+            is JsonArray -> element.forEach { collectPlaylistPanelSongs(it, out) }
+            else -> Unit
+        }
+    }
+
+    private fun parsePanelVideo(renderer: JsonObject): YtMusicSong? {
+        val videoId = (renderer["videoId"] as? JsonPrimitive)?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?: findVideoId(renderer)
+            ?: return null
+        val title = textOf(renderer["title"]).trim()
+        if (title.isEmpty()) return null
+
+        val artists = textOf(renderer["longBylineText"]).trim().ifEmpty {
+            textOf(renderer["shortBylineText"]).trim()
+        }
+        val durationText = textOf(renderer["lengthText"]).trim()
+        val duration = if (DURATION_REGEX.matches(durationText)) {
+            parseDurationSeconds(durationText)
+        } else {
+            0L
+        }
+
+        return YtMusicSong(
+            videoId = videoId,
+            title = title,
+            artists = artists,
+            album = null,
             durationSeconds = duration,
             thumbnailUrl = thumbnailUrl(renderer),
         )

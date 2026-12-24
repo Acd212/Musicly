@@ -32,8 +32,19 @@ class YtMusicRepository(
 
     suspend fun detail(browseId: String, params: String? = null): YtMusicDetail =
         withContext(Dispatchers.Default) {
-            YtMusicParser.detail(client.browse(browseId, params))
+            val mixId = YouTubeUrl.mixIdFromBrowseId(browseId)
+            if (mixId != null) {
+                mixDetail(mixId)
+            } else {
+                YtMusicParser.detail(client.browse(browseId, params))
+            }
         }
+
+    /** Detalle de un Mix/Radio (`RD...`) por InnerTube `next`. */
+    private suspend fun mixDetail(mixId: String): YtMusicDetail =
+        YtMusicParser.mixDetail(
+            client.next(mixId, YouTubeUrl.seedVideoIdFromMixId(mixId)),
+        )
 
     suspend fun searchSongs(query: String): List<YtMusicSong> {
         return youTube.searchMusicItems(query, YtMusicSearchFilter.SONGS.newPipeFilter)
@@ -112,14 +123,34 @@ class YtMusicRepository(
     }
 
     /**
-     * Tarjeta de lista de un enlace `playlist?list=…`: el [YtMusicCard.browseId]
-     * es `VL<id>`, igual que en el resto de tarjetas de listas. Los metadatos se
-     * resuelven con NewPipe y, si eso falla, con el detalle de InnerTube.
+     * Tarjeta de lista/Mix de un enlace `list=…`: el [YtMusicCard.browseId]
+     * es `VL<id>`, igual que en el resto de tarjetas de listas.
+     *
+     * Los Mix/Radio (`RD...`) no funcionan con NewPipe: se resuelven con el
+     * detalle por InnerTube `next` y, si no trae título, se usa «Mix». El
+     * resto de listas conserva la resolución con NewPipe y el respaldo
+     * `browse`.
      */
     suspend fun playlistCardById(playlistId: String): YtMusicCard {
         val normalizedId = playlistId.trim().removePrefix("VL")
         require(YouTubeUrl.isValidPlaylistId(normalizedId)) {
             "Identificador de lista no válido"
+        }
+        if (YouTubeUrl.isMixPlaylistId(normalizedId)) {
+            val detalle = withContext(Dispatchers.Default) { mixDetail(normalizedId) }
+            val subtitle = detalle.subtitle.ifBlank {
+                detalle.songs.firstOrNull()?.artists
+                    ?.substringBefore(" • ")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: MIX_DEFAULT_SUBTITLE
+            }
+            return YtMusicCard(
+                browseId = "VL$normalizedId",
+                title = detalle.title.ifBlank { MIX_DEFAULT_TITLE },
+                subtitle = subtitle,
+                thumbnailUrl = detalle.thumbnailUrl,
+                type = YtMusicCardType.PLAYLIST,
+            )
         }
         try {
             val playlist = youTube.resolvePlaylist(normalizedId)
@@ -165,6 +196,8 @@ class YtMusicRepository(
     private companion object {
         const val HOME_BROWSE_ID = "FEmusic_home"
         const val EXPLORE_BROWSE_ID = "FEmusic_explore"
+        const val MIX_DEFAULT_TITLE = "Mix"
+        const val MIX_DEFAULT_SUBTITLE = "Mix de YouTube"
         val CHANNEL_ID_REGEX = Regex("/channel/([A-Za-z0-9_-]+)")
     }
 }
