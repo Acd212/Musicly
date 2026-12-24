@@ -10,6 +10,15 @@ data class YouTubeVideo(
     val thumbnailUrl: String?,
 )
 
+/** Lista de YouTube resuelta desde un enlace (`list=...`), lista para la UI. */
+data class YouTubePlaylist(
+    val playlistId: String,
+    val url: String,
+    val title: String,
+    val uploader: String,
+    val thumbnailUrl: String?,
+)
+
 /** Stream de audio resuelto para reproducir en streaming (URL temporal firmada). */
 data class YouTubeAudio(
     val url: String,

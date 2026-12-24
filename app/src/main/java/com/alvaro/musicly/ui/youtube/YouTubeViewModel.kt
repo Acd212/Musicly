@@ -12,6 +12,8 @@ import com.alvaro.musicly.data.ytmusic.YtMusicDownloaded
 import com.alvaro.musicly.data.ytmusic.YtMusicSearchFilter
 import com.alvaro.musicly.data.ytmusic.YtMusicSection
 import com.alvaro.musicly.data.ytmusic.YtMusicSong
+import com.alvaro.musicly.data.youtube.YouTubeQuery
+import com.alvaro.musicly.data.youtube.YouTubeUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -141,6 +143,8 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
     fun search(rawQuery: String) {
         val query = rawQuery.trim()
         if (query.isEmpty()) return
+        // Un enlace de YouTube determina el tipo de resultado: no se aplica el filtro de chips.
+        val parsed = YouTubeUrl.parse(query)
         searchJob?.cancel()
         val filter = _state.value.searchFilter
         searchJob = viewModelScope.launch {
@@ -152,10 +156,21 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             try {
-                val rows: List<YtMusicRow> = if (filter == YtMusicSearchFilter.SONGS) {
-                    repository.searchSongs(query).map { YtMusicRow.Song(it) }
-                } else {
-                    repository.searchCards(query, filter).map { YtMusicRow.Card(it) }
+                val rows: List<YtMusicRow> = when (parsed) {
+                    is YouTubeQuery.Text -> if (filter == YtMusicSearchFilter.SONGS) {
+                        repository.searchSongs(query).map { YtMusicRow.Song(it) }
+                    } else {
+                        repository.searchCards(query, filter).map { YtMusicRow.Card(it) }
+                    }
+
+                    is YouTubeQuery.InvalidLink -> {
+                        val message = getApplication<Application>()
+                            .getString(R.string.youtube_error_invalid_link)
+                        _state.update { it.copy(search = YtMusicContent.Error(message)) }
+                        return@launch
+                    }
+
+                    is YouTubeQuery.Link -> resolveLinkRows(parsed)
                 }
                 _state.update { it.copy(search = YtMusicContent.Ready(rows)) }
             } catch (e: CancellationException) {
@@ -164,6 +179,39 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 _state.update { it.copy(search = YtMusicContent.Error(errorMessage(e))) }
             }
         }
+    }
+
+    /**
+     * Resuelve un enlace pegado en el buscador: primero la canción y después la
+     * tarjeta de la lista. Si un elemento falla pero el otro se resuelve, se
+     * muestra solo el resuelto; si fallan todos, se relanza el primer error
+     * para mapearlo como el resto de búsquedas.
+     */
+    private suspend fun resolveLinkRows(link: YouTubeQuery.Link): List<YtMusicRow> {
+        val rows = mutableListOf<YtMusicRow>()
+        var failure: Exception? = null
+        link.videoId?.let { videoId ->
+            try {
+                rows += YtMusicRow.Song(repository.songByVideoId(videoId))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (failure == null) failure = e
+            }
+        }
+        link.playlistId?.let { playlistId ->
+            try {
+                rows += YtMusicRow.Card(repository.playlistCardById(playlistId))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (failure == null) failure = e
+            }
+        }
+        if (rows.isEmpty()) {
+            throw failure ?: IllegalStateException("El enlace de YouTube no es válido")
+        }
+        return rows
     }
 
     fun cancelSearch() {

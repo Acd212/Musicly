@@ -1,6 +1,8 @@
 package com.alvaro.musicly.data.ytmusic
 
 import com.alvaro.musicly.data.youtube.YouTubeRepository
+import com.alvaro.musicly.data.youtube.YouTubeUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
@@ -94,6 +96,55 @@ class YtMusicRepository(
         }
 
         else -> emptyList()
+    }
+
+    /** Canción de un vídeo resuelto desde su ID (o un enlace `watch`/`youtu.be`…). */
+    suspend fun songByVideoId(videoId: String): YtMusicSong {
+        val video = youTube.resolveVideo(videoId)
+        return YtMusicSong(
+            videoId = video.videoId,
+            title = video.title,
+            artists = video.uploader,
+            album = null,
+            durationSeconds = video.durationSeconds,
+            thumbnailUrl = video.thumbnailUrl,
+        )
+    }
+
+    /**
+     * Tarjeta de lista de un enlace `playlist?list=…`: el [YtMusicCard.browseId]
+     * es `VL<id>`, igual que en el resto de tarjetas de listas. Los metadatos se
+     * resuelven con NewPipe y, si eso falla, con el detalle de InnerTube.
+     */
+    suspend fun playlistCardById(playlistId: String): YtMusicCard {
+        val normalizedId = playlistId.trim().removePrefix("VL")
+        require(YouTubeUrl.isValidPlaylistId(normalizedId)) {
+            "Identificador de lista no válido"
+        }
+        try {
+            val playlist = youTube.resolvePlaylist(normalizedId)
+            return YtMusicCard(
+                browseId = "VL${playlist.playlistId}",
+                title = playlist.title.ifBlank { normalizedId },
+                subtitle = playlist.uploader,
+                thumbnailUrl = playlist.thumbnailUrl,
+                type = YtMusicCardType.PLAYLIST,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Respaldo: ficha de la lista por InnerTube (`VL<id>`); si tampoco
+            // trae título, se relanza el error original de NewPipe.
+            val detalle = detail("VL$normalizedId")
+            if (detalle.title.isBlank()) throw e
+            return YtMusicCard(
+                browseId = "VL$normalizedId",
+                title = detalle.title,
+                subtitle = detalle.subtitle,
+                thumbnailUrl = detalle.thumbnailUrl,
+                type = YtMusicCardType.PLAYLIST,
+            )
+        }
     }
 
     private fun List<Image>?.bestUrl(): String? {
