@@ -41,7 +41,10 @@ cookies. Tiene cuatro pestañas: **Inicio**, **Explorar**, **Biblioteca** y
   se ignora el filtro de chips y el vídeo se abre como canción
   reproducible/descargable y la lista como tarjeta que abre su detalle; si
   falla solo la lista se muestra la canción, y un enlace sin ID válido
-  muestra un error específico. El texto normal se busca como siempre.
+  muestra un error específico. Los enlaces de **Mix/Radio** (`list=RD...`) se
+  resuelven por el endpoint `next` de InnerTube, porque YouTube rechaza
+  abrirlos con `browse`/NewPipe, y su tarjeta abre la lista con las pistas
+  (primera página, ~50). El texto normal se busca como siempre.
 - **Detalle:** álbumes, listas y artistas tienen pantalla propia con pistas,
   «Reproducir todo», añadir a cola y descargar.
 - **Reproducción y descargas:** reutilizan la cola, el reproductor y el sistema
@@ -98,8 +101,8 @@ scripts/compilar assembleDebug
 scripts/compilar assembleRelease
 ```
 
-El APK queda en `APK/` con la versión en el nombre (`Musicly-3.6.apk` en release,
-`Musicly-3.6-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
+El APK queda en `APK/` con la versión en el nombre (`Musicly-3.6.1.apk` en release,
+`Musicly-3.6.1-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
 
 ## Licencia
 
