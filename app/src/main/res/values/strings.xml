@@ -242,7 +242,7 @@
 
     <string name="back">Volver</string>
     <string name="youtube_title">YouTube Music</string>
-    <string name="youtube_search_hint">Buscar en YouTube Music</string>
+    <string name="youtube_search_hint">Buscar en YouTube Music o pegar un enlace</string>
     <string name="youtube_search_action">Buscar en YouTube Music</string>
     <string name="youtube_idle_title">Busca música en YouTube</string>
     <string name="youtube_idle_body">Escribe un título o artista y reproduce el audio en streaming. En esta fase no se descarga nada.</string>
@@ -252,6 +252,7 @@
     <string name="youtube_error_network">Sin conexión o YouTube no responde. Comprueba tu red e inténtalo de nuevo.</string>
     <string name="youtube_error_captcha">YouTube ha pedido una verificación anti-bot. Espera un rato y vuelve a intentarlo.</string>
     <string name="youtube_error_unavailable">Ese contenido no está disponible en YouTube.</string>
+    <string name="youtube_error_invalid_link">El enlace de YouTube no es válido.</string>
     <string name="youtube_error_extraction">Error de YouTube: %1$s</string>
     <string name="youtube_error_playback">No se pudo reproducir el audio de YouTube.</string>
     <string name="youtube_play_error">No se pudo preparar el audio: %1$s</string>
@@ -273,7 +274,7 @@
     <string name="ytmusic_idle_title">YouTube Music</string>
     <string name="ytmusic_idle_body">Explora tendencias y busca canciones, álbumes, listas y artistas.</string>
     <string name="ytmusic_search_idle_title">Busca en YouTube Music</string>
-    <string name="ytmusic_search_idle_body">Escribe el nombre de una canción, álbum, lista o artista.</string>
+    <string name="ytmusic_search_idle_body">Escribe el nombre de una canción, álbum, lista o artista, o pega un enlace de YouTube con una canción o una lista.</string>
     <string name="ytmusic_search_no_results">No hay resultados para «%1$s».</string>
     <string name="ytmusic_library_empty_title">Aún no hay descargas</string>
     <string name="ytmusic_library_empty_body">Las canciones que descargues desde YouTube Music aparecerán aquí.</string>

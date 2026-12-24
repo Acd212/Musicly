@@ -9,6 +9,7 @@ import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.YoutubeService
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
@@ -16,6 +17,7 @@ import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQu
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingMusicLinkHandlerFactory
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
+import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
 /**
@@ -61,6 +63,63 @@ class YouTubeRepository(
         )
         kiosk.fetchPage()
         kiosk.initialPage.items.mapNotNull { (it as? StreamInfoItem)?.toYouTubeVideo() }
+    }
+
+    /**
+     * Metadatos de un vídeo a partir de su ID de 11 caracteres o de un enlace de
+     * YouTube (`watch`, `youtu.be`, `shorts`…), resueltos con [StreamInfo].
+     * Lanza la excepción de NewPipe que corresponda si el vídeo no está disponible.
+     */
+    suspend fun resolveVideo(videoIdOrUrl: String): YouTubeVideo =
+        withContext(Dispatchers.IO) {
+            val videoId = videoIdFrom(videoIdOrUrl)
+                ?: throw IllegalArgumentException("Identificador de vídeo no válido")
+            val url = "https://www.youtube.com/watch?v=$videoId"
+            val info = StreamInfo.getInfo(service, url)
+            YouTubeVideo(
+                videoId = info.id?.takeIf { it.isNotBlank() } ?: videoId,
+                url = info.url?.takeIf { it.isNotBlank() } ?: url,
+                title = info.name.orEmpty().ifBlank { videoId },
+                uploader = info.uploaderName.orEmpty(),
+                durationSeconds = info.duration.coerceAtLeast(0),
+                thumbnailUrl = info.thumbnails.bestThumbnailUrl()
+                    ?: "https://i.ytimg.com/vi/$videoId/mqdefault.jpg",
+            )
+        }
+
+    /**
+     * Metadatos de una lista a partir de su ID o de un enlace `playlist?list=…`
+     * (se admite también el `browseId` de YouTube Music, `VL<id>`), resueltos
+     * con [PlaylistInfo]. Lanza la excepción de NewPipe que corresponda si la
+     * lista no está disponible.
+     */
+    suspend fun resolvePlaylist(playlistIdOrUrl: String): YouTubePlaylist =
+        withContext(Dispatchers.IO) {
+            val playlistId = playlistIdFrom(playlistIdOrUrl)
+                ?: throw IllegalArgumentException("Identificador de lista no válido")
+            val url = "https://www.youtube.com/playlist?list=$playlistId"
+            val info = PlaylistInfo.getInfo(service, url)
+            YouTubePlaylist(
+                playlistId = playlistId,
+                url = info.url?.takeIf { it.isNotBlank() } ?: url,
+                title = info.name.orEmpty().ifBlank { playlistId },
+                uploader = info.uploaderName.orEmpty(),
+                thumbnailUrl = info.thumbnails.bestThumbnailUrl(),
+            )
+        }
+
+    /** Extrae el ID de vídeo de un enlace, o lo acepta tal cual si ya es un ID válido. */
+    private fun videoIdFrom(videoIdOrUrl: String): String? {
+        val value = videoIdOrUrl.trim()
+        (YouTubeUrl.parse(value) as? YouTubeQuery.Link)?.videoId?.let { return it }
+        return value.takeIf { YouTubeUrl.isValidVideoId(it) }
+    }
+
+    /** Extrae el ID de lista de un enlace o de un `VL<id>`, o lo acepta tal cual si es válido. */
+    private fun playlistIdFrom(playlistIdOrUrl: String): String? {
+        val value = playlistIdOrUrl.trim()
+        (YouTubeUrl.parse(value) as? YouTubeQuery.Link)?.playlistId?.let { return it }
+        return value.removePrefix("VL").takeIf { YouTubeUrl.isValidPlaylistId(it) }
     }
 
     /**
