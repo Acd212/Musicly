@@ -49,6 +49,9 @@ object YouTubeUrl {
     private val VIDEO_ID_REGEX = Regex("[A-Za-z0-9_-]{11}")
     private val PLAYLIST_ID_REGEX = Regex("[A-Za-z0-9_-]+")
 
+    private const val VIDEO_ID_LENGTH = 11
+    private const val MIX_MIN_LENGTH = 13
+
     /** Interpreta [rawQuery] y decide si es texto, un enlace o un enlace inválido. */
     fun parse(rawQuery: String): YouTubeQuery {
         val query = rawQuery.trim()
@@ -104,6 +107,50 @@ object YouTubeUrl {
 
     /** true si [playlistId] no está vacío y solo contiene caracteres de ID de lista. */
     fun isValidPlaylistId(playlistId: String): Boolean = PLAYLIST_ID_REGEX.matches(playlistId)
+
+    /**
+     * true si [playlistId] es un Mix/Radio de YouTube (`RD...`): las listas
+     * generadas automáticamente que no se pueden abrir con `browse` y que
+     * requieren el endpoint `next`. Se exige el prefijo `RD` y una longitud
+     * mínima razonable para no confundir IDs corrientes que empiecen igual.
+     */
+    fun isMixPlaylistId(playlistId: String): Boolean =
+        playlistId.length >= MIX_MIN_LENGTH && playlistId.startsWith("RD") &&
+            isValidPlaylistId(playlistId)
+
+    /**
+     * Si [browseId] es un Mix/Radio (con o sin prefijo `VL`), devuelve el ID
+     * del mix sin prefijo; si no, `null`. Evita duplicar el prefijo.
+     */
+    fun mixIdFromBrowseId(browseId: String): String? {
+        val normalized = browseId.trim().removePrefix("VL")
+        return normalized.takeIf { isMixPlaylistId(it) }
+    }
+
+    /**
+     * Extrae el vídeo «semilla» de un ID de mix, siguiendo las mismas reglas
+     * que NewPipe v0.27.1:
+     *
+     * - `RDMM` + 11 caracteres → `substring(4)`,
+     * - `RDAMVM`/`RDCLAK` + 11 caracteres → `substring(6)`,
+     * - `RD` + 11 caracteres (longitud 13) → `substring(2)`,
+     * - `RDGMEM...` y similares no tienen semilla derivable (`null`).
+     *
+     * Solo devuelve el resultado si tiene formato válido de ID de vídeo.
+     */
+    fun seedVideoIdFromMixId(playlistId: String): String? {
+        if (!isMixPlaylistId(playlistId)) return null
+        if (playlistId.startsWith("RDGMEM")) return null
+        val candidate = when {
+            playlistId.startsWith("RDMM") && playlistId.length == 4 + VIDEO_ID_LENGTH ->
+                playlistId.substring(4)
+            (playlistId.startsWith("RDAMVM") || playlistId.startsWith("RDCLAK")) &&
+                playlistId.length == 6 + VIDEO_ID_LENGTH -> playlistId.substring(6)
+            playlistId.length == 2 + VIDEO_ID_LENGTH -> playlistId.substring(2)
+            else -> null
+        }
+        return candidate?.takeIf { isValidVideoId(it) }
+    }
 
     private fun isYouTubeHost(host: String): Boolean =
         host == "youtube.com" || host.endsWith(".youtube.com") || isShortHost(host)

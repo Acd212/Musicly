@@ -6,6 +6,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -37,17 +38,44 @@ class YtMusicClient(
 
     /** Ejecuta una petición `browse` y devuelve la respuesta JSON ya parseada. */
     suspend fun browse(browseId: String, params: String? = null): JsonObject =
-        withContext(Dispatchers.IO) {
-            val current = ensureSession()
-            val first = runCatching { postBrowse(current, browseId, params) }
-            if (first.isSuccess) return@withContext first.getOrThrow()
-
-            // La sesión de invitado puede caducar o quedarse con una versión
-            // antigua: se renueva una sola vez y se reintenta.
-            sessionMutex.withLock { session = null }
-            val renewed = ensureSession()
-            postBrowse(renewed, browseId, params)
+        postWithRetry { session ->
+            buildJsonObject {
+                putContext(session)
+                put("browseId", browseId)
+                if (!params.isNullOrBlank()) put("params", params)
+            }
         }
+
+    /**
+     * Ejecuta una petición `next` (cola/mezcla) y devuelve la respuesta JSON.
+     * Se usa para listas Mix/Radio (`RD...`), que `browse` no resuelve.
+     * [videoId] solo se envía si no está vacío; con `playlistId` basta para
+     * obtener las pistas de la mezcla.
+     */
+    suspend fun next(playlistId: String, videoId: String? = null): JsonObject =
+        postWithRetry(NEXT_URL) { session ->
+            buildJsonObject {
+                putContext(session)
+                put("playlistId", playlistId)
+                if (!videoId.isNullOrBlank()) put("videoId", videoId)
+            }
+        }
+
+    /** Reintenta una vez renovando la sesión de invitado si la primera petición falla. */
+    private suspend fun postWithRetry(
+        url: String = BROWSE_URL,
+        buildBody: (Session) -> JsonObject,
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val current = ensureSession()
+        val first = runCatching { post(current, url, buildBody(current)) }
+        if (first.isSuccess) return@withContext first.getOrThrow()
+
+        // La sesión de invitado puede caducar o quedarse con una versión
+        // antigua: se renueva una sola vez y se reintenta.
+        sessionMutex.withLock { session = null }
+        val renewed = ensureSession()
+        post(renewed, url, buildBody(renewed))
+    }
 
     private suspend fun ensureSession(): Session {
         session?.let { return it }
@@ -76,22 +104,21 @@ class YtMusicClient(
         }
     }
 
-    private fun postBrowse(session: Session, browseId: String, params: String?): JsonObject {
-        val body = buildJsonObject {
-            putJsonObject("context") {
-                putJsonObject("client") {
-                    put("clientName", "WEB_REMIX")
-                    put("clientVersion", session.clientVersion)
-                    put("hl", "es")
-                    put("gl", "ES")
-                    put("visitorData", session.visitorData)
-                }
+    private fun JsonObjectBuilder.putContext(session: Session) {
+        putJsonObject("context") {
+            putJsonObject("client") {
+                put("clientName", "WEB_REMIX")
+                put("clientVersion", session.clientVersion)
+                put("hl", "es")
+                put("gl", "ES")
+                put("visitorData", session.visitorData)
             }
-            put("browseId", browseId)
-            if (!params.isNullOrBlank()) put("params", params)
         }
+    }
+
+    private fun post(session: Session, url: String, body: JsonObject): JsonObject {
         val request = Request.Builder()
-            .url(BROWSE_URL)
+            .url(url)
             .header("User-Agent", USER_AGENT)
             .header("Content-Type", "application/json")
             .header("Origin", "https://music.youtube.com")
@@ -116,6 +143,8 @@ class YtMusicClient(
         private const val HOME_URL = "https://music.youtube.com/"
         private const val BROWSE_URL =
             "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
+        private const val NEXT_URL =
+            "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"

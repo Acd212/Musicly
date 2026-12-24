@@ -1,6 +1,9 @@
 package com.alvaro.musicly.data.youtube
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class YouTubeUrlTest {
@@ -217,6 +220,55 @@ class YouTubeUrlTest {
             YouTubeQuery.Link(videoId = videoId, playlistId = null),
             YouTubeUrl.parse("\thttps://YOUTU.BE/$videoId\n"),
         )
+    }
+
+    @Test
+    fun `reconoce mixes RD y deriva su video semilla`() {
+        val seed = videoId
+        val rdmm = "RDMM$seed"
+        val rdamvm = "RDAMVM$seed"
+        val rdclak = "RDCLAK$seed"
+        val rd = "RD$seed"
+        val rdgmem = "RDGMEM${seed}ABC"
+
+        listOf(rdmm, rdamvm, rdclak, rd, rdgmem).forEach { mixId ->
+            assertTrue(YouTubeUrl.isMixPlaylistId(mixId))
+            assertEquals(
+                YouTubeQuery.Link(videoId = null, playlistId = mixId),
+                YouTubeUrl.parse("https://www.youtube.com/playlist?list=$mixId"),
+            )
+            assertEquals(
+                YouTubeQuery.Link(videoId = null, playlistId = mixId),
+                YouTubeUrl.parse("https://music.youtube.com/playlist?list=$mixId"),
+            )
+        }
+
+        assertEquals(seed, YouTubeUrl.seedVideoIdFromMixId(rdmm))
+        assertEquals(seed, YouTubeUrl.seedVideoIdFromMixId(rdamvm))
+        assertEquals(seed, YouTubeUrl.seedVideoIdFromMixId(rdclak))
+        assertEquals(seed, YouTubeUrl.seedVideoIdFromMixId(rd))
+        assertNull(YouTubeUrl.seedVideoIdFromMixId(rdgmem))
+
+        // Mix con vídeo semilla explícito (`v=`): se conservan ambos IDs.
+        assertEquals(
+            YouTubeQuery.Link(videoId = seed, playlistId = rdamvm),
+            YouTubeUrl.parse("https://www.youtube.com/watch?v=$seed&list=$rdamvm"),
+        )
+        assertEquals(
+            YouTubeQuery.Link(videoId = seed, playlistId = rdamvm),
+            YouTubeUrl.parse("https://music.youtube.com/watch?list=$rdamvm&v=$seed"),
+        )
+    }
+
+    @Test
+    fun `no confunde listas normales con mixes`() {
+        assertFalse(YouTubeUrl.isMixPlaylistId(playlistId))
+        assertFalse(YouTubeUrl.isMixPlaylistId("RD"))
+        assertFalse(YouTubeUrl.isMixPlaylistId("RDcorta"))
+        assertNull(YouTubeUrl.seedVideoIdFromMixId(playlistId))
+        assertNull(YouTubeUrl.seedVideoIdFromMixId("RD"))
+        assertEquals("RDAMVM$videoId", YouTubeUrl.mixIdFromBrowseId("VLRDAMVM$videoId"))
+        assertEquals("RDAMVM$videoId", YouTubeUrl.mixIdFromBrowseId("RDAMVM$videoId"))
     }
 
     @Test
