@@ -1,15 +1,16 @@
 # Musicly
 
-Reproductor de música local para Android con YouTube Music anónimo, búsqueda y descarga de audio de YouTube.
+Reproductor de música local para Android con YouTube Music anónimo, búsqueda (también por enlace pegado de YouTube) y descarga de audio de YouTube.
 
 - Reproduce MP3, FLAC, M4A/AAC, OGG/Opus y WAV desde el almacenamiento (incluida microSD).
 - Biblioteca con búsqueda, favoritos, historial, listas de reproducción (M3U), cola persistente y vista en lista o tarjetas.
 - Edición de etiquetas y carátulas (galería, URL o cámara), búsqueda de metadatos online (MusicBrainz / Cover Art Archive, iTunes y Deezer).
 - Ecualizador, volumen extra hasta 200 %, temporizador de apagado, letras (incrustadas o `.lrc`/`.txt`), velocidad de reproducción.
-- YouTube Music anónimo: Inicio (con buscador integrado), Explorar, Biblioteca y Ajustes, filtros de canciones, álbumes, listas y artistas, con detalle de álbum/lista/artista, reproducción en cola y descargas.
-- YouTube: búsqueda, streaming de solo audio, cola y descargas de audio en MP3 (LAME) o formato original, con selector de bitrate.
+- YouTube Music anónimo: Inicio (con buscador integrado), Explorar, Biblioteca y Ajustes, filtros de canciones, álbumes, listas y artistas, con detalle de álbum/lista/artista, reproducción en cola y descargas. El buscador también acepta enlaces pegados de YouTube (vídeo y/o lista).
+- YouTube: búsqueda por texto o por enlace pegado (vídeo/lista), streaming de solo audio, cola y descargas de audio en MP3 (LAME) o formato original, con selector de bitrate.
 - Nube (Google Drive): enlaza carpetas públicas, streaming, árbol jerárquico en Carpetas y descarga con disponibilidad offline.
 - Copia de seguridad/restauración de la base de datos y ajustes.
+- Icono adaptativo para API 26+ (fondo con degradado oscuro, primer plano con degradado rosa/violeta/cian y variante monocroma) con PNG legacy por densidad para versiones anteriores.
 
 No se publica en Play Store; se distribuye como APK firmado por sideload.
 
@@ -34,6 +35,13 @@ cookies. Tiene cuatro pestañas: **Inicio**, **Explorar**, **Biblioteca** y
 - **Buscar (integrado en Inicio):** el buscador está arriba en Inicio, con
   filtros de **Canciones**, **Álbumes**, **Listas** y **Artistas**. La búsqueda
   de canciones usa NewPipe Extractor; álbumes, listas y artistas usan InnerTube.
+  También acepta un enlace de YouTube pegado (`youtube.com/watch?v=`,
+  `youtu.be/`, `music.youtube.com`, `m.youtube.com`, `/shorts/`, `/live/`,
+  `/embed/` o `playlist?list=`, con o sin esquema y con parámetros extra):
+  se ignora el filtro de chips y el vídeo se abre como canción
+  reproducible/descargable y la lista como tarjeta que abre su detalle; si
+  falla solo la lista se muestra la canción, y un enlace sin ID válido
+  muestra un error específico. El texto normal se busca como siempre.
 - **Detalle:** álbumes, listas y artistas tienen pantalla propia con pistas,
   «Reproducir todo», añadir a cola y descargar.
 - **Reproducción y descargas:** reutilizan la cola, el reproductor y el sistema
@@ -90,8 +98,8 @@ scripts/compilar assembleDebug
 scripts/compilar assembleRelease
 ```
 
-El APK queda en `APK/` con la versión en el nombre (`Musicly-3.5.1.apk` en release,
-`Musicly-3.5.1-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
+El APK queda en `APK/` con la versión en el nombre (`Musicly-3.6.apk` en release,
+`Musicly-3.6-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
 
 ## Licencia
 
