@@ -105,7 +105,7 @@ class YtMusicDetailActivity : BaseActivity() {
                     true
                 }
                 R.id.action_history -> {
-                    startActivity(Intent(this, HistoryActivity::class.java))
+                    startActivity(Intent(this, YouTubeHistoryActivity::class.java))
                     true
                 }
                 else -> false

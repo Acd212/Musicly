@@ -1,52 +1,93 @@
 package com.acd212.musicly.playback
 
 import android.content.Context
-import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.util.Log
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlin.math.roundToInt
 
 /**
- * Efectos de audio ligados a la sesión del reproductor.
+ * Efectos de audio del reproductor.
  *
- * - Volumen extra 100–200 % con LoudnessEnhancer (+6 dB a 200 %).
- * - Ecualizador del dispositivo (si existe), con niveles persistidos.
+ * - Ecualizador DSP propio ([MusiclyEqAudioProcessor], 10 bandas + preamp)
+ *   como `AudioProcessor` de Media3 dentro de la cadena del reproductor; ya
+ *   no se usa `android.media.audiofx.Equalizer`. El procesador se crea aquí
+ *   y [PlaybackService] lo inyecta en el `DefaultAudioSink`. Estado y
+ *   preajustes (integrados y personalizados) persisten como JSON en
+ *   `SharedPreferences("playback_effects")`, con migración desde el formato
+ *   legado de niveles en milibelios.
+ * - Volumen extra 100–200 % con [LoudnessEnhancer] (+6 dB a 200 %), ligado a
+ *   la sesión de audio del reproductor (sin cambios respecto a antes).
+ *
+ * Se mantiene la API histórica (`bandLevel`, `setBandLevel` en milibelios,
+ * `bandCenterFrequencyHz`, …) aunque la UI nueva usa la API en dB.
  */
 class PlaybackEffects(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true }
+    private val lock = Any()
+
+    /** Procesador DSP a inyectar en la cadena de audio de ExoPlayer. */
+    val audioProcessor = MusiclyEqAudioProcessor()
 
     private var audioSessionId: Int = 0
     private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var equalizer: Equalizer? = null
 
     var boostPercent: Int = 100
         private set
 
-    var equalizerAvailable: Boolean = false
+    /**
+     * El ecualizador DSP propio no depende del hardware: siempre disponible.
+     * Se conserva la propiedad por compatibilidad con la UI anterior.
+     */
+    var equalizerAvailable: Boolean = true
         private set
 
     var equalizerEnabled: Boolean = false
         private set
 
-    var bandCount: Int = 0
-        private set
-    var minBandLevelMb: Int = -1500
-        private set
-    var maxBandLevelMb: Int = 1500
+    /** Ganancias actuales por banda, en dB (-12..+12). */
+    private var bandGainsDb = FloatArray(EqualizerPresets.BAND_COUNT)
+
+    var preampDb: Float = 0f
         private set
 
-    private var bandLevels: IntArray = IntArray(0)
+    /**
+     * Nombre del preajuste activo: uno integrado, uno personalizado guardado
+     * o [EqualizerPresets.CUSTOM_NAME] si los valores no coinciden con ninguno.
+     */
+    var activePresetName: String = EqualizerPresets.FLAT.name
+        private set
+
+    private val customPresetsList = mutableListOf<EqPreset>()
+
+    // --- Compatibilidad con la API histórica (milibelios) ---------------------
+
+    val bandCount: Int = EqualizerPresets.BAND_COUNT
+    val minBandLevelMb: Int = (EqualizerPresets.MIN_GAIN_DB * 1000).toInt()
+    val maxBandLevelMb: Int = (EqualizerPresets.MAX_GAIN_DB * 1000).toInt()
 
     val isReady: Boolean
         get() = audioSessionId > 0
 
+    init {
+        loadState()
+        publishToProcessor()
+    }
+
+    // --- Sesión de audio / volumen extra (LoudnessEnhancer, sin cambios) ------
+
     /**
-     * Engancha los efectos a la sesión de audio del reproductor.
-     * Si cambia el id de sesión (nueva salida, nueva pista), se recrean.
+     * Engancha el volumen extra a la sesión de audio del reproductor.
+     * Si cambia el id de sesión (nueva salida, nueva pista), se recrea.
+     * El ecualizador no necesita la sesión: vive en la cadena de Media3.
      */
     fun attach(sessionId: Int) {
         if (sessionId <= 0) return
-        if (sessionId == audioSessionId && (loudnessEnhancer != null || equalizer != null)) return
+        if (sessionId == audioSessionId && loudnessEnhancer != null) return
         releaseEffects()
         audioSessionId = sessionId
 
@@ -54,42 +95,7 @@ class PlaybackEffects(context: Context) {
             .onFailure { Log.w(TAG, "LoudnessEnhancer no disponible", it) }
             .getOrNull()
         applyBoost()
-
-        createEqualizer(sessionId)
     }
-
-    private fun createEqualizer(sessionId: Int) {
-        val eq = runCatching { Equalizer(0, sessionId) }.getOrNull()
-        if (eq == null) {
-            equalizerAvailable = false
-            return
-        }
-        val count = runCatching { eq.numberOfBands.toInt() }.getOrDefault(0)
-        val range = runCatching { eq.bandLevelRange }.getOrNull()
-        if (count <= 0 || range == null || range.size < 2) {
-            runCatching { eq.release() }
-            equalizerAvailable = false
-            return
-        }
-
-        equalizer = eq
-        bandCount = count
-        minBandLevelMb = range[0].toInt()
-        maxBandLevelMb = range[1].toInt()
-        equalizerEnabled = prefs.getBoolean(KEY_EQ_ENABLED, false)
-
-        val saved = prefs.getString(KEY_BAND_LEVELS, null)
-            ?.split(',')
-            ?.mapNotNull { it.trim().toIntOrNull() }
-            ?.takeIf { it.size == count }
-        bandLevels = IntArray(count) { index ->
-            (saved?.get(index) ?: 0).coerceIn(minBandLevelMb, maxBandLevelMb)
-        }
-        equalizerAvailable = true
-        applyEqualizer()
-    }
-
-    // --- Volumen extra -------------------------------------------------------
 
     fun setBoostPercent(percent: Int): Boolean {
         val clamped = percent.coerceIn(MIN_BOOST, MAX_BOOST)
@@ -117,49 +123,149 @@ class PlaybackEffects(context: Context) {
         }.onFailure { Log.w(TAG, "No se pudo aplicar volumen extra", it) }.isSuccess
     }
 
-    // --- Ecualizador ---------------------------------------------------------
+    // --- Ecualizador: API histórica en milibelios -----------------------------
+
+    fun bandLevel(index: Int): Int =
+        (bandGainsDb.getOrElse(index) { 0f } * 1000f).roundToInt()
+
+    fun bandCenterFrequencyHz(index: Int): Int =
+        EqualizerPresets.BAND_FREQUENCIES_HZ.getOrElse(index) { 0 }
+
+    fun setBandLevel(index: Int, levelMb: Int): Boolean =
+        setBandGainDb(index, levelMb / 1000f)
+
+    // --- Ecualizador: API en dB y preajustes ----------------------------------
+
+    fun bandGainDb(index: Int): Float = bandGainsDb.getOrElse(index) { 0f }
+
+    fun setBandGainDb(index: Int, gainDb: Float): Boolean {
+        if (index !in bandGainsDb.indices) return false
+        synchronized(lock) {
+            bandGainsDb[index] =
+                gainDb.coerceIn(EqualizerPresets.MIN_GAIN_DB, EqualizerPresets.MAX_GAIN_DB)
+            onManualChangeLocked()
+        }
+        return true
+    }
+
+    fun setPreampDb(preampDbValue: Float): Boolean {
+        synchronized(lock) {
+            preampDb = EqualizerPresets.sanitizePreamp(preampDbValue)
+            onManualChangeLocked()
+        }
+        return true
+    }
 
     fun setEqualizerEnabled(enabled: Boolean): Boolean {
-        equalizerEnabled = enabled
-        prefs.edit().putBoolean(KEY_EQ_ENABLED, enabled).apply()
-        return applyEqualizer()
+        synchronized(lock) {
+            equalizerEnabled = enabled
+            persistStateLocked()
+            publishToProcessor()
+        }
+        return true
     }
 
-    fun bandLevel(index: Int): Int = bandLevels.getOrElse(index) { 0 }
-
-    fun bandCenterFrequencyHz(index: Int): Int {
-        val eq = equalizer ?: return 0
-        return runCatching { eq.getCenterFreq(index.toShort()) / 1000 }.getOrDefault(0)
+    /** Aplica un preajuste (integrado o personalizado) tal cual. */
+    fun applyPreset(preset: EqPreset): Boolean {
+        synchronized(lock) {
+            bandGainsDb = EqualizerPresets.sanitizeBands(preset.bandsDb.toFloatArray())
+            preampDb = EqualizerPresets.sanitizePreamp(preset.preampDb)
+            activePresetName = preset.name
+            persistStateLocked()
+            publishToProcessor()
+        }
+        return true
     }
 
-    fun setBandLevel(index: Int, levelMb: Int): Boolean {
-        if (index !in bandLevels.indices) return false
-        bandLevels[index] = levelMb.coerceIn(minBandLevelMb, maxBandLevelMb)
-        persistBandLevels()
-        return applyEqualizer()
-    }
-
-    fun resetEqualizer(): Boolean {
-        for (i in bandLevels.indices) bandLevels[i] = 0
-        persistBandLevels()
-        return applyEqualizer()
-    }
-
-    private fun persistBandLevels() {
-        prefs.edit().putString(KEY_BAND_LEVELS, bandLevels.joinToString(",")).apply()
-    }
-
-    private fun applyEqualizer(): Boolean {
-        val eq = equalizer ?: return false
-        return runCatching {
-            for (i in bandLevels.indices) {
-                eq.setBandLevel(i.toShort(), bandLevels[i].toShort())
+    /**
+     * Guarda (o sobrescribe) un preajuste personalizado con el nombre dado y
+     * los valores actuales. Devuelve false si el nombre está vacío o coincide
+     * con un preajuste integrado (esos no se pueden sobrescribir).
+     */
+    fun saveCustomPreset(name: String): Boolean {
+        val trimmed = name.trim().take(MAX_PRESET_NAME_LENGTH)
+        if (trimmed.isEmpty()) return false
+        synchronized(lock) {
+            if (EqualizerPresets.BUILT_IN.any { it.name.equals(trimmed, ignoreCase = true) }) {
+                return false
             }
-            eq.enabled = equalizerEnabled
-        }.onFailure { Log.w(TAG, "No se pudo aplicar ecualizador", it) }.isSuccess
+            val preset = EqPreset(
+                name = trimmed,
+                bandsDb = bandGainsDb.toList(),
+                preampDb = preampDb,
+                builtIn = false,
+            )
+            val existingIndex = customPresetsList.indexOfFirst {
+                it.name.equals(trimmed, ignoreCase = true)
+            }
+            if (existingIndex >= 0) {
+                customPresetsList[existingIndex] = preset
+            } else {
+                customPresetsList += preset
+            }
+            activePresetName = trimmed
+            persistCustomPresetsLocked()
+            persistStateLocked()
+        }
+        return true
     }
 
-    // --- Ciclo de vida -------------------------------------------------------
+    /** Borra un preajuste personalizado por nombre. Los integrados no se tocan. */
+    fun deleteCustomPreset(name: String): Boolean {
+        synchronized(lock) {
+            val removed = customPresetsList.removeAll {
+                it.name.equals(name, ignoreCase = true)
+            }
+            if (!removed) return false
+            if (activePresetName.equals(name, ignoreCase = true)) {
+                activePresetName = resolvePresetNameLocked()
+            }
+            persistCustomPresetsLocked()
+            persistStateLocked()
+        }
+        return true
+    }
+
+    fun customPresets(): List<EqPreset> = synchronized(lock) { customPresetsList.toList() }
+
+    fun allPresets(): List<EqPreset> =
+        synchronized(lock) { EqualizerPresets.BUILT_IN + customPresetsList }
+
+    fun isCustomPreset(name: String): Boolean =
+        synchronized(lock) {
+            customPresetsList.any { it.name.equals(name, ignoreCase = true) }
+        }
+
+    /**
+     * Restablece bandas y preamp a plano (preajuste Flat). No cambia si el
+     * ecualizador está activado o desactivado.
+     */
+    fun resetEqualizer(): Boolean = applyPreset(EqualizerPresets.FLAT)
+
+    // --- Interno ----------------------------------------------------------------
+
+    /**
+     * Tras un cambio manual: el nombre pasa a ser el preajuste coincidente
+     * (integrado o personalizado) o "Personalizado" si no hay coincidencia.
+     * Llamar con [lock] adquirido.
+     */
+    private fun onManualChangeLocked() {
+        activePresetName = resolvePresetNameLocked()
+        persistStateLocked()
+        publishToProcessor()
+    }
+
+    private fun resolvePresetNameLocked(): String {
+        val candidates = EqualizerPresets.BUILT_IN + customPresetsList
+        return EqualizerPresets.matchingPreset(bandGainsDb, preampDb, candidates)?.name
+            ?: EqualizerPresets.CUSTOM_NAME
+    }
+
+    private fun publishToProcessor() {
+        audioProcessor.updateParameters(bandGainsDb, preampDb, equalizerEnabled)
+    }
+
+    // --- Ciclo de vida -----------------------------------------------------------
 
     fun release() {
         releaseEffects()
@@ -167,18 +273,106 @@ class PlaybackEffects(context: Context) {
     }
 
     private fun releaseEffects() {
-        equalizer?.let { runCatching { it.release() } }
-        equalizer = null
-        equalizerAvailable = false
         loudnessEnhancer?.let { runCatching { it.release() } }
         loudnessEnhancer = null
+    }
+
+    // --- Persistencia (JSON) -----------------------------------------------------
+
+    @Serializable
+    private data class PersistedState(
+        val bandsDb: List<Float>,
+        val preampDb: Float = 0f,
+        val enabled: Boolean = false,
+        val presetName: String? = null,
+    )
+
+    private fun loadState() {
+        synchronized(lock) {
+            customPresetsList += loadCustomPresets()
+            equalizerEnabled = prefs.getBoolean(KEY_EQ_ENABLED, false)
+
+            val stateJson = prefs.getString(KEY_EQ_STATE, null)
+            val state = stateJson?.let { raw ->
+                runCatching { json.decodeFromString(PersistedState.serializer(), raw) }
+                    .onFailure { Log.w(TAG, "Estado de ecualizador ilegible, se ignora", it) }
+                    .getOrNull()
+            }
+            if (state != null) {
+                bandGainsDb = EqualizerPresets.sanitizeBands(state.bandsDb.toFloatArray())
+                preampDb = EqualizerPresets.sanitizePreamp(state.preampDb)
+                equalizerEnabled = state.enabled
+                activePresetName = state.presetName ?: resolvePresetNameLocked()
+                return
+            }
+
+            // Migración desde el formato legado: niveles en milibelios
+            // separados por comas (número de bandas dependiente del dispositivo).
+            val legacy = prefs.getString(KEY_LEGACY_BAND_LEVELS, null)
+                ?.split(',')
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                .orEmpty()
+            if (legacy.isNotEmpty()) {
+                bandGainsDb = FloatArray(EqualizerPresets.BAND_COUNT) { index ->
+                    val mb = legacy.getOrElse(index) { 0 }
+                    (mb / 1000f).coerceIn(
+                        EqualizerPresets.MIN_GAIN_DB,
+                        EqualizerPresets.MAX_GAIN_DB,
+                    )
+                }
+            }
+            preampDb = 0f
+            activePresetName = resolvePresetNameLocked()
+        }
+    }
+
+    private fun loadCustomPresets(): List<EqPreset> {
+        val raw = prefs.getString(KEY_CUSTOM_PRESETS, null) ?: return emptyList()
+        return runCatching {
+            json.decodeFromString(ListSerializer(EqPreset.serializer()), raw)
+        }.onFailure { Log.w(TAG, "Preajustes personalizados ilegibles, se ignoran", it) }
+            .getOrNull()
+            .orEmpty()
+            .filter { it.bandsDb.size == EqualizerPresets.BAND_COUNT && it.name.isNotBlank() }
+            .map { preset ->
+                preset.copy(bandsDb = EqualizerPresets.sanitizeBands(preset.bandsDb))
+            }
+    }
+
+    private fun persistStateLocked() {
+        val state = PersistedState(
+            bandsDb = bandGainsDb.toList(),
+            preampDb = preampDb,
+            enabled = equalizerEnabled,
+            presetName = activePresetName,
+        )
+        prefs.edit()
+            .putString(KEY_EQ_STATE, json.encodeToString(PersistedState.serializer(), state))
+            // Espejo legado por si otra versión de la app lee la clave antigua.
+            .putBoolean(KEY_EQ_ENABLED, equalizerEnabled)
+            .apply()
+    }
+
+    private fun persistCustomPresetsLocked() {
+        prefs.edit()
+            .putString(
+                KEY_CUSTOM_PRESETS,
+                json.encodeToString(
+                    ListSerializer(EqPreset.serializer()),
+                    customPresetsList.toList(),
+                ),
+            )
+            .apply()
     }
 
     companion object {
         private const val TAG = "PlaybackEffects"
         private const val PREFS_NAME = "playback_effects"
         private const val KEY_EQ_ENABLED = "eq_enabled"
-        private const val KEY_BAND_LEVELS = "eq_band_levels"
+        private const val KEY_LEGACY_BAND_LEVELS = "eq_band_levels"
+        private const val KEY_EQ_STATE = "eq_state_json"
+        private const val KEY_CUSTOM_PRESETS = "eq_custom_presets_json"
+        private const val MAX_PRESET_NAME_LENGTH = 40
         const val MIN_BOOST = 100
         const val MAX_BOOST = 200
         private const val MAX_GAIN_MB = 6000 // +6 dB

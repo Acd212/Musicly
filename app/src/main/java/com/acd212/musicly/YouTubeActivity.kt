@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -22,6 +23,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.acd212.musicly.data.metadata.AlbumArtLoader
 import com.acd212.musicly.data.youtube.YouTubeRepository
 import com.acd212.musicly.data.youtube.YouTubeVideo
@@ -37,6 +40,7 @@ import com.acd212.musicly.ui.downloads.DownloadRequestDialog
 import com.acd212.musicly.ui.youtube.YtMusicContent
 import com.acd212.musicly.ui.youtube.YtMusicListAdapter
 import com.acd212.musicly.ui.youtube.YtMusicRow
+import com.acd212.musicly.ui.youtube.SearchHistoryPopup
 import com.acd212.musicly.ui.youtube.YtMusicTab
 import com.acd212.musicly.ui.youtube.YouTubePlayback
 import com.acd212.musicly.ui.youtube.YouTubeUiState
@@ -57,6 +61,11 @@ class YouTubeActivity : BaseActivity() {
     private lateinit var binding: ActivityYoutubeBinding
     private val viewModel: YouTubeViewModel by viewModels()
     private lateinit var adapter: YtMusicListAdapter
+    private var searchHistoryPopup: SearchHistoryPopup? = null
+    // Evita que el teclado/el foco reasignado al limpiar el foco tras buscar
+    // vuelva a abrir el desplegable de búsquedas recientes.
+    private var suppressSearchHistoryPopup = false
+    private var lastVisibleHeight = 0
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
@@ -140,7 +149,7 @@ class YouTubeActivity : BaseActivity() {
                     true
                 }
                 R.id.action_history -> {
-                    startActivity(Intent(this, HistoryActivity::class.java))
+                    startActivity(Intent(this, YouTubeHistoryActivity::class.java))
                     true
                 }
                 R.id.action_effects -> {
@@ -168,6 +177,66 @@ class YouTubeActivity : BaseActivity() {
         )
         binding.resultList.adapter = adapter
 
+        // Historial de búsqueda: anclado al contenedor del buscador. Al tocar
+        // una sugerencia se rellena el campo y se busca esa consulta.
+        searchHistoryPopup = SearchHistoryPopup(
+            anchor = binding.searchContainer,
+            onSelect = { query ->
+                searchHistoryPopup?.dismiss()
+                binding.searchInput.setText(query)
+                binding.searchInput.setSelection(query.length)
+                search()
+            },
+            onRemove = { query ->
+                viewModel.removeRecentSearch(query)
+                refreshSearchHistoryPopup()
+            },
+            onClear = {
+                viewModel.clearSearchHistory()
+                searchHistoryPopup?.dismiss()
+            },
+        )
+        binding.searchInput.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus && !suppressSearchHistoryPopup) {
+                showSearchHistoryPopup()
+            } else if (!hasFocus) {
+                searchHistoryPopup?.dismiss()
+            }
+        }
+        binding.searchInput.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                suppressSearchHistoryPopup = false
+                showSearchHistoryPopup()
+            }
+            false
+        }
+        // Si el teclado se oculta (p. ej. con Atrás), se cierra el desplegable
+        // para que no quede flotando sobre la lista de resultados.
+        binding.root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val visibleHeight = binding.root.height - binding.root.paddingBottom
+            if (lastVisibleHeight > 0 && visibleHeight > lastVisibleHeight + dp(80) &&
+                searchHistoryPopup?.isShowing == true
+            ) {
+                suppressSearchHistoryPopup = true
+                searchHistoryPopup?.dismiss()
+            }
+            lastVisibleHeight = visibleHeight
+        }
+        binding.resultList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0) return
+                val layoutManager = recyclerView.layoutManager as? LinearLayoutManager ?: return
+                val state = viewModel.state.value
+                if (state.tab != YtMusicTab.HOME || state.searchQuery.isBlank()) return
+                val total = layoutManager.itemCount
+                if (total == 0) return
+                val lastVisible = layoutManager.findLastVisibleItemPosition()
+                if (lastVisible >= total - LOAD_MORE_THRESHOLD) {
+                    viewModel.loadMore()
+                }
+            }
+        })
+
         binding.searchButton.setOnClickListener { search() }
         binding.searchInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH) {
@@ -180,6 +249,9 @@ class YouTubeActivity : BaseActivity() {
         binding.searchInput.doAfterTextChanged { text ->
             if (text.isNullOrBlank() && viewModel.state.value.searchQuery.isNotEmpty()) {
                 viewModel.cancelSearch()
+            }
+            if (binding.searchInput.hasFocus()) {
+                refreshSearchHistoryPopup()
             }
         }
         binding.filterChips.setOnCheckedStateChangeListener { _, checkedIds ->
@@ -205,6 +277,7 @@ class YouTubeActivity : BaseActivity() {
                 else -> YtMusicTab.HOME
             }
             viewModel.selectTab(tab)
+            if (tab != YtMusicTab.HOME) searchHistoryPopup?.dismiss()
             true
         }
 
@@ -247,6 +320,8 @@ class YouTubeActivity : BaseActivity() {
 
     override fun onDestroy() {
         destroyed = true
+        searchHistoryPopup?.dismiss()
+        searchHistoryPopup = null
         resolveJob?.cancel()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -293,17 +368,67 @@ class YouTubeActivity : BaseActivity() {
     private fun search() {
         val query = binding.searchInput.text?.toString().orEmpty().trim()
         if (query.isEmpty()) {
+            suppressSearchHistoryPopup = false
             binding.searchInput.requestFocus()
+            if (binding.searchInput.hasFocus()) showSearchHistoryPopup()
             return
         }
+        suppressSearchHistoryPopup = true
+        searchHistoryPopup?.dismiss()
         hideKeyboard()
         viewModel.search(query)
     }
 
     private fun hideKeyboard() {
+        suppressSearchHistoryPopup = true
+        searchHistoryPopup?.dismiss()
         val imm = getSystemService(InputMethodManager::class.java) ?: return
         imm.hideSoftInputFromWindow(binding.searchInput.windowToken, 0)
         binding.searchInput.clearFocus()
+    }
+
+    /** Sugerencias actuales del historial para el texto del campo (vacío → todas). */
+    private fun searchHistorySuggestions(): List<String> =
+        viewModel.searchSuggestions(binding.searchInput.text?.toString().orEmpty())
+
+    /** Muestra el popup de historial si estamos en Inicio y hay sugerencias. */
+    private fun showSearchHistoryPopup() {
+        val popup = searchHistoryPopup ?: return
+        if (suppressSearchHistoryPopup) return
+        if (viewModel.state.value.tab != YtMusicTab.HOME) return
+        popup.show(searchHistorySuggestions())
+    }
+
+    /**
+     * Refresca el popup de historial con el texto actual: si hay sugerencias
+     * lo muestra o actualiza, y si no quedan lo cierra.
+     */
+    private fun refreshSearchHistoryPopup() {
+        val popup = searchHistoryPopup ?: return
+        if (suppressSearchHistoryPopup) return
+        if (viewModel.state.value.tab != YtMusicTab.HOME) return
+        popup.update(searchHistorySuggestions())
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val popup = searchHistoryPopup
+            if (popup?.isShowing == true) {
+                val location = IntArray(2)
+                binding.searchContainer.getLocationOnScreen(location)
+                val x = ev.rawX
+                val y = ev.rawY
+                val inside = x >= location[0] &&
+                    x < location[0] + binding.searchContainer.width &&
+                    y >= location[1] &&
+                    y < location[1] + binding.searchContainer.height
+                if (!inside) popup.dismiss()
+            }
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun showSleepTimerDialog() {
@@ -358,6 +483,11 @@ class YouTubeActivity : BaseActivity() {
         }
         binding.searchContainer.visibility =
             if (state.tab == YtMusicTab.HOME) View.VISIBLE else View.GONE
+        binding.loadingMoreContainer.visibility =
+            if (state.loadingMore) View.VISIBLE else View.GONE
+        if (state.tab != YtMusicTab.HOME) {
+            searchHistoryPopup?.dismiss()
+        }
 
         val chipId = when (state.searchFilter) {
             YtMusicSearchFilter.SONGS -> R.id.chipSongs
@@ -662,6 +792,8 @@ class YouTubeActivity : BaseActivity() {
     }
 
     companion object {
+        private const val LOAD_MORE_THRESHOLD = 5
+
         fun intent(context: android.content.Context): Intent =
             Intent(context, YouTubeActivity::class.java)
     }

@@ -20,8 +20,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
@@ -57,6 +61,9 @@ class PlaybackService : MediaSessionService() {
     private var sleepDeadlineMs = 0L
 
     private var skipping = false
+    /** Último registro de YouTube (clave vídeo@índice) y cuándo: antiduplicados. */
+    private var lastYouTubeRecordKey: String? = null
+    private var lastYouTubeRecordAtMs = 0L
     /** Dirección pedida por el usuario (o inferida) para saltar pistas no disponibles. */
     private var requestedDirection: Int? = null
     private var lastTransitionIndex: Int = -1
@@ -92,6 +99,7 @@ class PlaybackService : MediaSessionService() {
                 else -> 1
             }
             lastTransitionIndex = index
+            recordYouTubePlay(item, reason, index)
             if (skipping || clearCloudItems) return
             if (isItemAvailable(item)) {
                 requestedDirection = null
@@ -138,6 +146,60 @@ class PlaybackService : MediaSessionService() {
                     R.string.youtube_error_playback,
                     Toast.LENGTH_SHORT,
                 ).show()
+            }
+        }
+    }
+
+    /**
+     * Registra una reproducción de YouTube (`yt:`/`ytlocal:`) en el historial
+     * separado sin bloquear el hilo principal ni tocar el ecualizador: solo
+     * lee los metadatos ya presentes en el [MediaItem] (los mismos que ponen
+     * búsqueda, detalle, cola y descargas locales al construirlo) y lanza la
+     * inserción en IO. Ignora repeticiones (REPEAT), saltos internos por
+     * elementos no disponibles y duplicados del mismo vídeo en <2 s.
+     * Cubre streaming, descargas locales, cola e historial propio porque
+     * todos reproducen con esos `mediaId`.
+     */
+    private fun recordYouTubePlay(item: MediaItem, reason: Int, index: Int) {
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) return
+        if (skipping || clearCloudItems) return
+        val videoId = when {
+            item.mediaId.startsWith("ytlocal:") -> item.mediaId.removePrefix("ytlocal:")
+            item.mediaId.startsWith("yt:") -> item.mediaId.removePrefix("yt:")
+            else -> return
+        }.takeIf { it.isNotBlank() } ?: return
+        if (!isItemAvailable(item)) return
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val key = "$videoId@$index"
+        val lastAt = lastYouTubeRecordAtMs
+        if (key == lastYouTubeRecordKey && lastAt > 0L && nowElapsed - lastAt in 0 until 2_000L) {
+            return
+        }
+        lastYouTubeRecordKey = key
+        lastYouTubeRecordAtMs = nowElapsed
+
+        val metadata = item.mediaMetadata
+        val title = metadata.title?.toString()?.takeIf { it.isNotBlank() } ?: videoId
+        val artist = metadata.artist?.toString()?.takeIf { it.isNotBlank() }.orEmpty()
+        val durationMs = metadata.durationMs?.takeIf { it > 0L }
+            ?: exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+            ?: 0L
+        val thumbnailUrl = metadata.artworkUri?.toString()
+        val playedAt = System.currentTimeMillis()
+
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                app.youTubeHistoryRepository.recordPlay(
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    thumbnailUrl = thumbnailUrl,
+                    durationMs = durationMs,
+                    playedAt = playedAt,
+                )
+            }.onFailure {
+                Log.w(TAG, "No se pudo registrar la reproducción de YouTube $videoId", it)
             }
         }
     }
@@ -324,7 +386,16 @@ class PlaybackService : MediaSessionService() {
             youtubeHttpFactory = httpDataSourceFactory,
         )
 
+        // Los efectos se crean antes que el reproductor: el ecualizador DSP
+        // propio (MusiclyEqAudioProcessor) va en la cadena del DefaultAudioSink
+        // que construye MusiclyRenderersFactory, para todo el audio (offline,
+        // YouTube y streaming). DefaultAudioProcessorChain añade además los
+        // procesadores de silencio y velocidad, así que el ajuste de velocidad
+        // de NowPlaying sigue funcionando.
+        effects = PlaybackEffects(this)
+
         val player = ExoPlayer.Builder(this)
+            .setRenderersFactory(MusiclyRenderersFactory(this, effects.audioProcessor))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -337,7 +408,6 @@ class PlaybackService : MediaSessionService() {
             .build()
         exoPlayer = player
 
-        effects = PlaybackEffects(this)
         effects.attach(player.audioSessionId)
         player.addListener(playerListener)
 
@@ -580,4 +650,32 @@ class PlaybackService : MediaSessionService() {
         var instance: PlaybackService? = null
             private set
     }
+}
+
+/**
+ * Factoría de renderers que inyecta el ecualizador DSP propio en la cadena
+ * de procesadores del `DefaultAudioSink` (Media3 1.9.2:
+ * `DefaultAudioSink.Builder.setAudioProcessorChain` con
+ * `DefaultAudioSink.DefaultAudioProcessorChain`, que conserva los
+ * procesadores de silencio y de velocidad de Sonic además del ecualizador).
+ * La única instancia del procesador vive en [PlaybackEffects], así que la UI
+ * puede ajustar bandas/preamp en tiempo real sin tocar el reproductor.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class MusiclyRenderersFactory(
+    context: Context,
+    private val eqProcessor: AudioProcessor,
+) : DefaultRenderersFactory(context) {
+
+    override fun buildAudioSink(
+        context: Context,
+        enableFloatOutput: Boolean,
+        enableAudioOutputPlaybackParams: Boolean,
+    ): AudioSink? = DefaultAudioSink.Builder(context)
+        .setEnableFloatOutput(enableFloatOutput)
+        .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+        .setAudioProcessorChain(
+            DefaultAudioSink.DefaultAudioProcessorChain(eqProcessor),
+        )
+        .build()
 }

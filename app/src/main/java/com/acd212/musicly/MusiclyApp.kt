@@ -10,6 +10,7 @@ import com.acd212.musicly.data.local.BackupManager
 import com.acd212.musicly.data.local.MusicLibraryRepository
 import com.acd212.musicly.data.local.MusiclyDatabase
 import com.acd212.musicly.data.local.PlaylistRepository
+import com.acd212.musicly.data.local.YouTubeHistoryRepository
 import com.acd212.musicly.data.metadata.AutoMetadataResolver
 import com.acd212.musicly.data.metadata.MetadataRepository
 import com.acd212.musicly.data.network.SafeUrls
@@ -79,6 +80,11 @@ class MusiclyApp : Application(), ImageLoaderFactory {
 
     val playlistRepository: PlaylistRepository by lazy {
         PlaylistRepository(database.playlistDao(), database.songDao())
+    }
+
+    /** Historial de YouTube, separado del historial offline de [libraryRepository]. */
+    val youTubeHistoryRepository: YouTubeHistoryRepository by lazy {
+        YouTubeHistoryRepository(database.youTubeHistoryDao())
     }
 
     val settings: AppSettings by lazy { AppSettings(this) }

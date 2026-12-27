@@ -1,11 +1,13 @@
 package com.acd212.musicly.data.ytmusic
 
+import com.acd212.musicly.data.youtube.MusicSearchContinuation
 import com.acd212.musicly.data.youtube.YouTubeRepository
 import com.acd212.musicly.data.youtube.YouTubeUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
+import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -46,68 +48,127 @@ class YtMusicRepository(
             client.next(mixId, YouTubeUrl.seedVideoIdFromMixId(mixId)),
         )
 
-    suspend fun searchSongs(query: String): List<YtMusicSong> {
-        return youTube.searchMusicItems(query, YtMusicSearchFilter.SONGS.newPipeFilter)
-            .mapNotNull { item ->
-                val stream = item as? StreamInfoItem ?: return@mapNotNull null
-                youTube.run { stream.toYouTubeVideo() }?.let { video ->
-                    YtMusicSong(
-                        videoId = video.videoId,
-                        title = video.title,
-                        artists = video.uploader,
-                        album = null,
-                        durationSeconds = video.durationSeconds,
-                        thumbnailUrl = video.thumbnailUrl,
-                    )
-                }
-            }
+    suspend fun searchSongs(query: String): List<YtMusicSong> =
+        searchSongsPage(query).items
+
+    /** Primera página de canciones de [query], con su continuación si la hay. */
+    suspend fun searchSongsPage(query: String): YtMusicSearchPage<YtMusicSong> {
+        val page = youTube.searchMusicPage(query, YtMusicSearchFilter.SONGS.newPipeFilter)
+        return YtMusicSearchPage(
+            items = page.items.mapNotNull { item -> item.toYtMusicSongOrNull() },
+            continuation = page.continuation,
+        )
+    }
+
+    /** Siguiente página de una búsqueda de canciones iniciada con [searchSongsPage]. */
+    suspend fun searchSongsPage(
+        continuation: MusicSearchContinuation,
+    ): YtMusicSearchPage<YtMusicSong> {
+        val page = youTube.searchMusicPage(continuation)
+        return YtMusicSearchPage(
+            items = page.items.mapNotNull { item -> item.toYtMusicSongOrNull() },
+            continuation = page.continuation,
+        )
     }
 
     suspend fun searchCards(
         query: String,
         filter: YtMusicSearchFilter,
-    ): List<YtMusicCard> = when (filter) {
-        YtMusicSearchFilter.ALBUMS,
-        YtMusicSearchFilter.PLAYLISTS,
-        -> youTube.searchMusicItems(query, filter.newPipeFilter).mapNotNull { item ->
-            val playlist = item as? PlaylistInfoItem ?: return@mapNotNull null
-            val playlistId = playlist.url
-                ?.substringAfter("list=", "")
-                ?.substringBefore("&")
-                ?.takeIf { it.isNotBlank() }
-                ?: return@mapNotNull null
-            YtMusicCard(
-                browseId = "VL$playlistId",
-                title = playlist.name.orEmpty().ifBlank { playlistId },
-                subtitle = playlist.uploaderName.orEmpty(),
-                thumbnailUrl = playlist.thumbnails.bestUrl(),
-                type = if (filter == YtMusicSearchFilter.ALBUMS) {
-                    YtMusicCardType.ALBUM
-                } else {
-                    YtMusicCardType.PLAYLIST
-                },
-            )
-        }
+    ): List<YtMusicCard> = searchCardsPage(query, filter).items
 
-        YtMusicSearchFilter.ARTISTS -> youTube.searchMusicItems(
-            query,
-            filter.newPipeFilter,
-        ).mapNotNull { item ->
-            val channel = item as? ChannelInfoItem ?: return@mapNotNull null
-            val channelId = CHANNEL_ID_REGEX.find(channel.url.orEmpty())
-                ?.groupValues?.getOrNull(1)
-                ?: return@mapNotNull null
-            YtMusicCard(
-                browseId = channelId,
-                title = channel.name.orEmpty().ifBlank { channelId },
-                subtitle = channel.description?.trim().orEmpty(),
-                thumbnailUrl = channel.thumbnails.bestUrl(),
-                type = YtMusicCardType.ARTIST,
-            )
+    /**
+     * Primera página de tarjetas (álbumes, listas o artistas) de [query] para
+     * [filter], con su continuación si la hay. El filtro `SONGS` no produce
+     * tarjetas: devuelve una página vacía sin tocar la red, como antes.
+     */
+    suspend fun searchCardsPage(
+        query: String,
+        filter: YtMusicSearchFilter,
+    ): YtMusicSearchPage<YtMusicCard> {
+        if (filter == YtMusicSearchFilter.SONGS) {
+            return YtMusicSearchPage(items = emptyList(), continuation = null)
         }
-
-        else -> emptyList()
+        val page = youTube.searchMusicPage(query, filter.newPipeFilter)
+        return YtMusicSearchPage(
+            items = page.items.mapNotNull { item -> item.toYtMusicCardOrNull(filter) },
+            continuation = page.continuation,
+        )
     }
+
+    /**
+     * Siguiente página de una búsqueda de tarjetas. [filter] indica cómo se
+     * mapea cada elemento crudo (lista o canal), igual que en [searchCardsPage].
+     */
+    suspend fun searchCardsPage(
+        continuation: MusicSearchContinuation,
+        filter: YtMusicSearchFilter,
+    ): YtMusicSearchPage<YtMusicCard> {
+        if (filter == YtMusicSearchFilter.SONGS) {
+            return YtMusicSearchPage(items = emptyList(), continuation = null)
+        }
+        val page = youTube.searchMusicPage(continuation)
+        return YtMusicSearchPage(
+            items = page.items.mapNotNull { item -> item.toYtMusicCardOrNull(filter) },
+            continuation = page.continuation,
+        )
+    }
+
+    /** Cancela la petición HTTP de búsqueda en curso, si la hay. */
+    fun cancelSearchCalls() = youTube.cancelCurrentSearch()
+
+    private fun InfoItem.toYtMusicSongOrNull(): YtMusicSong? {
+        val stream = this as? StreamInfoItem ?: return null
+        val video = youTube.run { stream.toYouTubeVideo() } ?: return null
+        return YtMusicSong(
+            videoId = video.videoId,
+            title = video.title,
+            artists = video.uploader,
+            album = null,
+            durationSeconds = video.durationSeconds,
+            thumbnailUrl = video.thumbnailUrl,
+        )
+    }
+
+    private fun InfoItem.toYtMusicCardOrNull(filter: YtMusicSearchFilter): YtMusicCard? =
+        when (filter) {
+            YtMusicSearchFilter.ALBUMS,
+            YtMusicSearchFilter.PLAYLISTS,
+            -> {
+                val playlist = this as? PlaylistInfoItem ?: return null
+                val playlistId = playlist.url
+                    ?.substringAfter("list=", "")
+                    ?.substringBefore("&")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: return null
+                YtMusicCard(
+                    browseId = "VL$playlistId",
+                    title = playlist.name.orEmpty().ifBlank { playlistId },
+                    subtitle = playlist.uploaderName.orEmpty(),
+                    thumbnailUrl = playlist.thumbnails.bestUrl(),
+                    type = if (filter == YtMusicSearchFilter.ALBUMS) {
+                        YtMusicCardType.ALBUM
+                    } else {
+                        YtMusicCardType.PLAYLIST
+                    },
+                )
+            }
+
+            YtMusicSearchFilter.ARTISTS -> {
+                val channel = this as? ChannelInfoItem ?: return null
+                val channelId = CHANNEL_ID_REGEX.find(channel.url.orEmpty())
+                    ?.groupValues?.getOrNull(1)
+                    ?: return null
+                YtMusicCard(
+                    browseId = channelId,
+                    title = channel.name.orEmpty().ifBlank { channelId },
+                    subtitle = channel.description?.trim().orEmpty(),
+                    thumbnailUrl = channel.thumbnails.bestUrl(),
+                    type = YtMusicCardType.ARTIST,
+                )
+            }
+
+            else -> null
+        }
 
     /** Canción de un vídeo resuelto desde su ID (o un enlace `watch`/`youtu.be`…). */
     suspend fun songByVideoId(videoId: String): YtMusicSong {

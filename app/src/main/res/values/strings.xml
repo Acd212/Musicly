@@ -114,9 +114,21 @@
     <string name="volume_boost_unavailable">Reproduce una canción para poder ajustar el volumen extra.</string>
     <string name="equalizer_title">Ecualizador</string>
     <string name="equalizer_enable">Activar ecualizador</string>
-    <string name="equalizer_unavailable">El ecualizador no está disponible en este dispositivo.</string>
+    <string name="equalizer_unavailable">Reproduce una canción para poder ajustar el ecualizador.</string>
     <string name="equalizer_band_description">Banda %1$s</string>
     <string name="equalizer_saved_note">Los ajustes del ecualizador se guardan para las próximas reproducciones.</string>
+    <string name="equalizer_preset">Preajuste</string>
+    <string name="equalizer_custom">Personalizado</string>
+    <string name="equalizer_preamp">Preamplificador</string>
+    <string name="equalizer_save_preset">Guardar preajuste</string>
+    <string name="equalizer_save_preset_short">Guardar</string>
+    <string name="equalizer_save_preset_title">Guardar preajuste</string>
+    <string name="equalizer_delete_preset">Eliminar preajuste</string>
+    <string name="equalizer_delete_preset_short">Eliminar</string>
+    <string name="equalizer_preset_saved">Preajuste guardado</string>
+    <string name="equalizer_preset_deleted">Preajuste eliminado</string>
+    <string name="equalizer_preset_name_invalid">Escribe un nombre válido y distinto de los preajustes integrados.</string>
+    <string name="equalizer_delete_preset_message">Se eliminará el preajuste «%1$s». Esta acción no se puede deshacer.</string>
     <string name="reset">Restablecer</string>
     <string name="sleep_timer">Temporizador</string>
     <string name="timer_disable">Desactivar temporizador</string>
@@ -289,6 +301,11 @@
     <string name="ytmusic_play_all">Reproducir todo</string>
     <string name="ytmusic_preparing_all">Preparando la lista…</string>
     <string name="ytmusic_trending_title">Tendencias</string>
+    <string name="ytmusic_search_history_title">Búsquedas recientes</string>
+    <string name="ytmusic_search_history_clear">Borrar historial</string>
+    <string name="ytmusic_search_history_remove">Quitar búsqueda del historial</string>
+    <string name="ytmusic_search_history_remove_item">Quitar «%1$s» del historial</string>
+    <string name="ytmusic_loading_more">Cargando más resultados…</string>
     <string name="settings_check_updates_title">Buscar actualización</string>
     <string name="settings_check_updates_body">Comprueba si hay una versión nueva publicada en GitHub.</string>
     <string name="update_checking">Comprobando…</string>
@@ -354,6 +371,20 @@
     <string name="clear_history_message">Se borrarán todas las reproducciones registradas. Esta acción no se puede deshacer.</string>
     <string name="clear_history_confirm">Vaciar</string>
     <plurals name="history_play_count">
+        <item quantity="one">%1$d reproducción</item>
+        <item quantity="other">%1$d reproducciones</item>
+    </plurals>
+    <string name="youtube_history_title">Historial de YouTube</string>
+    <string name="youtube_history_empty_title">Sin historial de YouTube</string>
+    <string name="youtube_history_empty_body">Los vídeos de YouTube que reproduzcas aparecerán aquí con su contador.</string>
+    <string name="youtube_history_recent">Recientes</string>
+    <string name="youtube_history_most_played">Más reproducidos</string>
+    <string name="youtube_history_clear_title">Vaciar historial de YouTube</string>
+    <string name="youtube_history_clear_message">Se borrarán todas las reproducciones de YouTube registradas. Esta acción no se puede deshacer.</string>
+    <string name="youtube_history_clear_confirm">Vaciar</string>
+    <string name="youtube_history_remove">Quitar del historial</string>
+    <string name="youtube_history_remove_item">Quitar «%1$s» del historial de YouTube</string>
+    <plurals name="youtube_history_play_count">
         <item quantity="one">%1$d reproducción</item>
         <item quantity="other">%1$d reproducciones</item>
     </plurals>

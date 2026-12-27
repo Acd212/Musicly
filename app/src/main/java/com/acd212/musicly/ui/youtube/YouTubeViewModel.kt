@@ -10,8 +10,10 @@ import com.acd212.musicly.data.download.DownloadStatus
 import com.acd212.musicly.data.local.Song
 import com.acd212.musicly.data.ytmusic.YtMusicDownloaded
 import com.acd212.musicly.data.ytmusic.YtMusicSearchFilter
+import com.acd212.musicly.data.ytmusic.SearchHistoryStore
 import com.acd212.musicly.data.ytmusic.YtMusicSection
 import com.acd212.musicly.data.ytmusic.YtMusicSong
+import com.acd212.musicly.data.youtube.MusicSearchContinuation
 import com.acd212.musicly.data.youtube.YouTubeQuery
 import com.acd212.musicly.data.youtube.YouTubeUrl
 import kotlinx.coroutines.CancellationException
@@ -36,11 +38,27 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
     private val repository = (application as MusiclyApp).ytMusicRepository
     private val youTubeRepository = (application as MusiclyApp).youTubeRepository
     private val downloadRepository = (application as MusiclyApp).downloadRepository
+    private val searchHistoryStore = SearchHistoryStore(application)
 
     private val _state = MutableStateFlow(YouTubeUiState())
     val state: StateFlow<YouTubeUiState> = _state.asStateFlow()
 
+    private val _recentSearches = MutableStateFlow(searchHistoryStore.recent())
+
+    /** Búsquedas de texto recientes, de la más reciente a la más antigua. */
+    val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
     private var searchJob: Job? = null
+
+    /**
+     * Token de la búsqueda vigente. Solo se toca en el hilo principal (las
+     * llamadas públicas vienen de la UI y las corrutinas son de `viewModelScope`):
+     * cada búsqueda, cambio de filtro o cancelación lo incrementa y, al llegar
+     * una respuesta, se descarta si ya no coincide con el capturado al lanzarla.
+     * Esto cubre también el caso en que la llamada HTTP cancelada devuelva un
+     * error (p. ej. `IOException` de OkHttp) en vez de una cancelación.
+     */
+    private var searchRequestId: Long = 0L
 
     init {
         loadHome()
@@ -135,50 +153,197 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
 
     fun setFilter(filter: YtMusicSearchFilter) {
         if (filter == _state.value.searchFilter) return
-        _state.update { it.copy(searchFilter = filter) }
         val query = _state.value.searchQuery
-        if (query.isNotBlank()) search(query)
+        // Se limpia la paginación de inmediato; si hay búsqueda vigente,
+        // search() la reinicia con un token nuevo (y cancela la anterior).
+        _state.update {
+            it.copy(
+                searchFilter = filter,
+                searchNextPage = null,
+                loadingMore = false,
+                endOfResults = false,
+            )
+        }
+        if (query.isNotBlank()) {
+            search(query)
+        } else {
+            searchRequestId++
+            searchJob?.cancel()
+            searchJob = null
+            repository.cancelSearchCalls()
+        }
     }
 
     fun search(rawQuery: String) {
         val query = rawQuery.trim()
-        if (query.isEmpty()) return
+        if (query.isEmpty()) {
+            cancelSearch()
+            return
+        }
         // Un enlace de YouTube determina el tipo de resultado: no se aplica el filtro de chips.
         val parsed = YouTubeUrl.parse(query)
-        searchJob?.cancel()
+        val requestId = ++searchRequestId
         val filter = _state.value.searchFilter
+        // Antes de lanzar la corrutina: token nuevo, job y llamadas HTTP de la
+        // búsqueda anterior cancelados, y estado ya en Loading sin resultados
+        // ni paginación de la consulta previa.
+        searchJob?.cancel()
+        repository.cancelSearchCalls()
+        _state.update {
+            it.copy(
+                search = YtMusicContent.Loading,
+                searchQuery = query,
+                searchFilter = filter,
+                searchNextPage = null,
+                loadingMore = false,
+                endOfResults = false,
+            )
+        }
+        // Solo se guarda en el historial el texto buscado, nunca un enlace pegado.
+        if (parsed is YouTubeQuery.Text) {
+            searchHistoryStore.add(parsed.query)
+            _recentSearches.value = searchHistoryStore.recent()
+        }
         searchJob = viewModelScope.launch {
-            _state.update {
-                it.copy(
-                    search = YtMusicContent.Loading,
-                    searchQuery = query,
-                    searchFilter = filter,
-                )
-            }
             try {
-                val rows: List<YtMusicRow> = when (parsed) {
+                val rows: List<YtMusicRow>
+                val nextPage: MusicSearchContinuation?
+                when (parsed) {
                     is YouTubeQuery.Text -> if (filter == YtMusicSearchFilter.SONGS) {
-                        repository.searchSongs(query).map { YtMusicRow.Song(it) }
+                        val page = repository.searchSongsPage(parsed.query)
+                        rows = page.items.map { YtMusicRow.Song(it) }
+                        nextPage = page.continuation
                     } else {
-                        repository.searchCards(query, filter).map { YtMusicRow.Card(it) }
+                        val page = repository.searchCardsPage(parsed.query, filter)
+                        rows = page.items.map { YtMusicRow.Card(it) }
+                        nextPage = page.continuation
                     }
 
                     is YouTubeQuery.InvalidLink -> {
-                        val message = getApplication<Application>()
-                            .getString(R.string.youtube_error_invalid_link)
-                        _state.update { it.copy(search = YtMusicContent.Error(message)) }
+                        if (requestId == searchRequestId) {
+                            val message = getApplication<Application>()
+                                .getString(R.string.youtube_error_invalid_link)
+                            _state.update {
+                                it.copy(
+                                    search = YtMusicContent.Error(message),
+                                    searchNextPage = null,
+                                    loadingMore = false,
+                                    endOfResults = true,
+                                )
+                            }
+                        }
                         return@launch
                     }
 
-                    is YouTubeQuery.Link -> resolveLinkRows(parsed)
+                    is YouTubeQuery.Link -> {
+                        rows = resolveLinkRows(parsed)
+                        nextPage = null
+                    }
                 }
-                _state.update { it.copy(search = YtMusicContent.Ready(rows)) }
+                // Respuesta de una búsqueda ya superada (otra consulta, otro
+                // filtro o una cancelación): se descarta sin tocar el estado.
+                if (requestId != searchRequestId) return@launch
+                _state.update {
+                    it.copy(
+                        search = YtMusicContent.Ready(rows),
+                        searchNextPage = nextPage,
+                        loadingMore = false,
+                        endOfResults = nextPage == null,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(search = YtMusicContent.Error(errorMessage(e))) }
+                if (requestId == searchRequestId) {
+                    _state.update {
+                        it.copy(
+                            search = YtMusicContent.Error(errorMessage(e)),
+                            searchNextPage = null,
+                            loadingMore = false,
+                            endOfResults = true,
+                        )
+                    }
+                }
             }
         }
+    }
+
+    /**
+     * Pide la página siguiente de la búsqueda vigente y la añade a los
+     * resultados sin repetir claves ([YtMusicRow.stableKey]). Captura el
+     * token actual sin incrementarlo: si mientras carga llega una búsqueda
+     * nueva, un cambio de filtro o una cancelación, la respuesta se descarta.
+     */
+    fun loadMore() {
+        val current = _state.value
+        val continuation = current.searchNextPage ?: return
+        if (current.loadingMore || current.endOfResults) return
+        if (current.searchQuery.isBlank()) return
+        if (current.search !is YtMusicContent.Ready) return
+        val requestId = searchRequestId
+        val filter = current.searchFilter
+        // Loading de la siguiente página, fijado de forma síncrona: una
+        // segunda llamada (p. ej. otro evento de scroll) ya no entra.
+        _state.update { it.copy(loadingMore = true) }
+        searchJob = viewModelScope.launch {
+            try {
+                val newRows: List<YtMusicRow>
+                val nextPage: MusicSearchContinuation?
+                if (filter == YtMusicSearchFilter.SONGS) {
+                    val page = repository.searchSongsPage(continuation)
+                    newRows = page.items.map { YtMusicRow.Song(it) }
+                    nextPage = page.continuation
+                } else {
+                    val page = repository.searchCardsPage(continuation, filter)
+                    newRows = page.items.map { YtMusicRow.Card(it) }
+                    nextPage = page.continuation
+                }
+                if (requestId != searchRequestId) return@launch
+                _state.update { state ->
+                    val existing = (state.search as? YtMusicContent.Ready)?.rows.orEmpty()
+                    val knownKeys = existing.map { it.stableKey }.toSet()
+                    val fresh = newRows
+                        .filter { it.stableKey !in knownKeys }
+                        .distinctBy { it.stableKey }
+                    state.copy(
+                        search = YtMusicContent.Ready(existing + fresh),
+                        searchNextPage = nextPage,
+                        loadingMore = false,
+                        endOfResults = nextPage == null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No se sustituye la primera página por un error: solo se
+                // detiene la paginación y se oculta el indicador de carga.
+                if (requestId == searchRequestId) {
+                    _state.update {
+                        it.copy(
+                            searchNextPage = null,
+                            loadingMore = false,
+                            endOfResults = true,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Sugerencias del historial para [input]; con el campo vacío, todas. */
+    fun searchSuggestions(input: String): List<String> =
+        searchHistoryStore.suggestionsFor(input)
+
+    /** Elimina una búsqueda reciente y refleja el cambio en [recentSearches]. */
+    fun removeRecentSearch(query: String) {
+        searchHistoryStore.remove(query)
+        _recentSearches.value = searchHistoryStore.recent()
+    }
+
+    /** Borra todo el historial de búsqueda y lo refleja en [recentSearches]. */
+    fun clearSearchHistory() {
+        searchHistoryStore.clear()
+        _recentSearches.value = emptyList()
     }
 
     /**
@@ -215,10 +380,19 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun cancelSearch() {
+        // Token nuevo primero: cualquier respuesta en vuelo queda obsoleta.
+        searchRequestId++
         searchJob?.cancel()
         searchJob = null
+        repository.cancelSearchCalls()
         _state.update {
-            it.copy(search = YtMusicContent.Idle, searchQuery = "")
+            it.copy(
+                search = YtMusicContent.Idle,
+                searchQuery = "",
+                searchNextPage = null,
+                loadingMore = false,
+                endOfResults = false,
+            )
         }
     }
 

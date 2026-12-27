@@ -7,7 +7,9 @@ import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
@@ -50,10 +52,49 @@ class YouTubeRepository(
      * para que el llamador los adapte a su modelo.
      */
     suspend fun searchMusicItems(query: String, filter: String): List<InfoItem> =
+        searchMusicPage(query, filter).items
+
+    /**
+     * Primera página de una búsqueda musical, con la continuación opaca para
+     * pedir la siguiente con [searchMusicPage] si el extractor la ofrece.
+     */
+    suspend fun searchMusicPage(query: String, filter: String): MusicSearchPage =
         withContext(Dispatchers.IO) {
             val queryHandler = service.searchQHFactory.fromQuery(query, listOf(filter), "")
-            SearchInfo.getInfo(service, queryHandler).relatedItems
+            val info = downloader.withinSearchCall {
+                SearchInfo.getInfo(service, queryHandler)
+            }
+            MusicSearchPage(
+                items = info.relatedItems,
+                continuation = info.nextPage?.let { page ->
+                    MusicSearchContinuation(page = page, linkHandler = queryHandler)
+                },
+            )
         }
+
+    /** Siguiente página de una búsqueda iniciada con [searchMusicPage]. */
+    suspend fun searchMusicPage(continuation: MusicSearchContinuation): MusicSearchPage =
+        withContext(Dispatchers.IO) {
+            val page = downloader.withinSearchCall {
+                SearchInfo.getMoreItems(service, continuation.linkHandler, continuation.page)
+            }
+            MusicSearchPage(
+                items = page.items.orEmpty(),
+                continuation = page.nextPage?.let { nextPage ->
+                    MusicSearchContinuation(
+                        page = nextPage,
+                        linkHandler = continuation.linkHandler,
+                    )
+                },
+            )
+        }
+
+    /**
+     * Cancela la petición HTTP de búsqueda en curso, si la hay. Solo afecta a
+     * las llamadas marcadas como de búsqueda en [NewPipeDownloader]; el
+     * llamador debe descartar además la respuesta obsoleta con su propio token.
+     */
+    fun cancelCurrentSearch() = downloader.cancelCurrentSearchCalls()
 
     /** Tendencias musicales (charts de YouTube) usadas como respaldo de Inicio. */
     suspend fun trendingMusic(): List<YouTubeVideo> = withContext(Dispatchers.IO) {
@@ -199,3 +240,20 @@ class YouTubeRepository(
             ?: first().url
     }
 }
+
+/**
+ * Continuación opaca de una búsqueda paginada: encapsula la [Page] siguiente
+ * del extractor y el [SearchQueryHandler] de la consulta original, que son los dos
+ * datos que necesita `SearchInfo.getMoreItems`. Los llamadores solo la guardan
+ * y la devuelven a [YouTubeRepository.searchMusicPage]; no la interpretan.
+ */
+class MusicSearchContinuation internal constructor(
+    val page: Page,
+    val linkHandler: SearchQueryHandler,
+)
+
+/** Una página de resultados de búsqueda y su continuación, si existe. */
+data class MusicSearchPage(
+    val items: List<InfoItem>,
+    val continuation: MusicSearchContinuation?,
+)

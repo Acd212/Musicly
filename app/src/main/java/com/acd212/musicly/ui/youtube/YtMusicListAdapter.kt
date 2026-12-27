@@ -3,6 +3,7 @@ package com.acd212.musicly.ui.youtube
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
@@ -39,20 +40,80 @@ class YtMusicListAdapter(
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var rows: List<YtMusicRow> = emptyList()
+    private var stableIds: List<Long> = emptyList()
     private var resolvingVideoId: String? = null
 
+    init {
+        setHasStableIds(true)
+    }
+
+    /**
+     * Sustituye la lista aplicando solo los cambios (DiffUtil sobre
+     * [YtMusicRow.stableKey]): al añadir una página solo se notifican las
+     * inserciones del final, sin reenlazar el resto. La firma se mantiene para
+     * no romper a los llamadores de Inicio, Explorar, Biblioteca y detalle.
+     */
     fun submit(newRows: List<YtMusicRow>) {
+        val oldRows = rows
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = oldRows.size
+
+            override fun getNewListSize(): Int = newRows.size
+
+            override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                val oldRow = oldRows[oldItemPosition]
+                val newRow = newRows[newItemPosition]
+                return oldRow::class == newRow::class && oldRow.stableKey == newRow.stableKey
+            }
+
+            override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                oldRows[oldItemPosition] == newRows[newItemPosition]
+
+            override fun getChangePayload(oldItemPosition: Int, newItemPosition: Int): Any? = null
+        })
         rows = newRows
-        notifyDataSetChanged()
+        stableIds = computeStableIds(newRows)
+        diff.dispatchUpdatesTo(this)
     }
 
     fun setResolving(videoId: String?) {
         if (resolvingVideoId == videoId) return
+        val previousPosition = resolvingVideoId?.let { previousId ->
+            rows.indexOfFirst { row ->
+                row is YtMusicRow.Song && row.song.videoId == previousId
+            }
+        } ?: -1
         resolvingVideoId = videoId
-        notifyDataSetChanged()
+        val newPosition = videoId?.let { newId ->
+            rows.indexOfFirst { row ->
+                row is YtMusicRow.Song && row.song.videoId == newId
+            }
+        } ?: -1
+        if (previousPosition >= 0) notifyItemChanged(previousPosition)
+        if (newPosition >= 0 && newPosition != previousPosition) {
+            notifyItemChanged(newPosition)
+        }
     }
 
     override fun getItemCount(): Int = rows.size
+
+    override fun getItemId(position: Int): Long =
+        stableIds.getOrNull(position) ?: RecyclerView.NO_ID
+
+    /**
+     * IDS estables derivados de la clave de cada fila. Si una clave se repite
+     * (p. ej. la misma canción en dos secciones de Inicio), el número de
+     * aparición desambigua las filas posteriores sin cambiar el ID de la
+     * primera en envíos sucesivos.
+     */
+    private fun computeStableIds(items: List<YtMusicRow>): List<Long> {
+        val occurrences = mutableMapOf<String, Int>()
+        return items.map { row ->
+            val occurrence = occurrences.getOrDefault(row.stableKey, 0)
+            occurrences[row.stableKey] = occurrence + 1
+            row.stableKey.hashCode().toLong() * 31L + occurrence.toLong()
+        }
+    }
 
     override fun getItemViewType(position: Int): Int = when (rows[position]) {
         is YtMusicRow.Header -> TYPE_HEADER

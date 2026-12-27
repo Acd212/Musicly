@@ -22,8 +22,9 @@ import com.acd212.musicly.data.download.DownloadItem
         DownloadItem::class,
         CloudLink::class,
         CloudFolder::class,
+        YouTubePlayEvent::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class MusiclyDatabase : RoomDatabase() {
@@ -35,6 +36,7 @@ abstract class MusiclyDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun downloadDao(): DownloadDao
     abstract fun cloudDao(): CloudDao
+    abstract fun youTubeHistoryDao(): YouTubeHistoryDao
 
     companion object {
 
@@ -157,6 +159,29 @@ abstract class MusiclyDatabase : RoomDatabase() {
             }
         }
 
+        /** v8 → v9: historial de reproducciones de YouTube, separado del offline. */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `youtube_play_events` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `videoId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `thumbnailUrl` TEXT,
+                        `durationMs` INTEGER NOT NULL,
+                        `playedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_youtube_play_events_videoId` " +
+                        "ON `youtube_play_events` (`videoId`)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: MusiclyDatabase? = null
 
@@ -173,8 +198,9 @@ abstract class MusiclyDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
+                        MIGRATION_8_9,
                     )
-                    // La restauración de backups valida user_version 3..7 antes de
+                    // La restauración de backups valida user_version 3..9 antes de
                     // aplicarse, así que este fallback no puede destruir datos con
                     // una copia de versión futura. Se mantiene para actualizaciones
                     // de la app que aún no tengan migración explícita.

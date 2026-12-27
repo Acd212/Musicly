@@ -1,6 +1,17 @@
 package com.acd212.musicly.data.ytmusic
 
+import com.acd212.musicly.data.youtube.MusicSearchContinuation
 import com.acd212.musicly.data.youtube.YouTubeVideo
+
+/**
+ * Una página de resultados del buscador y su continuación opaca, si el
+ * extractor ofrece más páginas. La continuación solo se guarda y se devuelve
+ * al repositorio para pedir la página siguiente; no se interpreta.
+ */
+data class YtMusicSearchPage<T>(
+    val items: List<T>,
+    val continuation: MusicSearchContinuation?,
+)
 
 /** Filtros del buscador de YouTube Music (se corresponden con los de NewPipe). */
 enum class YtMusicSearchFilter(val newPipeFilter: String) {
