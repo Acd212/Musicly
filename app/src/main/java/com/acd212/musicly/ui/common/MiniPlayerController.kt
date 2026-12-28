@@ -1,7 +1,6 @@
 package com.acd212.musicly.ui.common
 
 import android.content.ComponentName
-import android.content.Intent
 import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -11,7 +10,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.acd212.musicly.NowPlayingActivity
 import com.acd212.musicly.R
 import com.acd212.musicly.data.metadata.AlbumArtLoader
 import com.acd212.musicly.databinding.ViewMiniPlayerBinding
@@ -55,7 +53,7 @@ class MiniPlayerController(
         binding.miniNext.setOnClickListener { next() }
         binding.miniClose.setOnClickListener { close() }
         binding.root.setOnClickListener {
-            activity.startActivity(Intent(activity, NowPlayingActivity::class.java))
+            Navigator.openPlayer(activity)
         }
 
         val token = SessionToken(activity, ComponentName(activity, PlaybackService::class.java))

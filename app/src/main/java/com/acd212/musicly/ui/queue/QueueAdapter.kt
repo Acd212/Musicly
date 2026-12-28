@@ -3,6 +3,7 @@ package com.acd212.musicly.ui.queue
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ViewGroup
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.acd212.musicly.data.cloud.RemoteStatus
 import com.acd212.musicly.databinding.ItemQueueBinding
@@ -36,12 +37,24 @@ class QueueAdapter(
     fun setRemoteStatus(status: RemoteStatus) {
         if (remoteStatus == status) return
         remoteStatus = status
-        notifyDataSetChanged()
+        notifyItemRangeChanged(0, itemCount)
     }
 
     fun submit(newItems: List<QueueEntry>) {
+        val oldItems = items
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = oldItems.size
+
+            override fun getNewListSize(): Int = newItems.size
+
+            override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                oldItems[oldItemPosition].mediaKey == newItems[newItemPosition].mediaKey
+
+            override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                oldItems[oldItemPosition] == newItems[newItemPosition]
+        })
         items = newItems
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     /** Marca el elemento que está sonando (por índice real) y si está en reproducción. */
@@ -49,7 +62,7 @@ class QueueAdapter(
         if (currentIndex == index && this.isPlaying == isPlaying) return
         currentIndex = index
         this.isPlaying = isPlaying
-        notifyDataSetChanged()
+        notifyItemRangeChanged(0, itemCount)
     }
 
     fun move(from: Int, to: Int) {

@@ -14,6 +14,13 @@ Reproductor de música local para Android con YouTube Music anónimo, búsqueda 
 
 No se publica en Play Store; se distribuye como APK firmado por sideload.
 
+### Novedades 3.7.1
+
+- Navegación entre pantallas centralizada con `Navigator` (`singleTop`/`singleTask`/`REORDER_TO_FRONT`): al volver desde una notificación se abre la biblioteca y el reproductor ya no se cierra solo al cambiar de pista (auto-cierre corregido con un margen cancelable).
+- Teclado en Android 16 corregido en la búsqueda de YouTube (el inset de IME se aplica solo al contenedor de resultados, sin IME en la raíz) y eliminado el parpadeo del foco/cursor en los buscadores offline y de YouTube.
+- Seguridad: la clave API de Google Drive se guarda cifrada con `EncryptedSharedPreferences` (con migración desde el texto plano) y la actualización in-app exige SHA-256 y lo compara en tiempo constante.
+- Rendimiento: listas con `DiffUtil`/`ListAdapter` sin `notifyDataSetChanged`, sondeo del reproductor solo cuando está iniciado y reproduciendo, debounce de escaneo y firma de render en la pantalla principal, y refresco diferencial de la cola.
+
 ### Permisos
 
 La app usa `MANAGE_EXTERNAL_STORAGE` para editar etiquetas y carátulas por ruta
@@ -68,7 +75,8 @@ de red hasta activarla. Se configura en **Ajustes → Nube**:
 
 - Activa el interruptor y guarda una **clave API de Google Cloud** restringida a
   **Google Drive API** (no se usa OAuth ni inicio de sesión).
-- La clave se guarda en `SharedPreferences` privadas (`musicly_cloud`), queda
+- La clave se guarda cifrada con `EncryptedSharedPreferences` privadas
+  (`musicly_cloud`, con migración automática desde el texto plano), queda
   excluida de las copias de seguridad y nunca se escribe en los logs.
 - Solo se admiten **enlaces públicos a carpetas** de Drive. La sincronización es
   recursiva (incluye subcarpetas) y las canciones aparecen en la biblioteca con
@@ -101,8 +109,8 @@ scripts/compilar assembleDebug
 scripts/compilar assembleRelease
 ```
 
-El APK queda en `APK/` con la versión en el nombre (`Musicly-3.6.1.apk` en release,
-`Musicly-3.6.1-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
+El APK queda en `APK/` con la versión en el nombre (`Musicly-3.7.1.apk` en release,
+`Musicly-3.7.1-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
 
 ## Licencia
 

@@ -13,11 +13,13 @@ import android.os.Bundle
 import android.util.LruCache
 import android.view.View
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import com.acd212.musicly.ui.common.BaseActivity
 import com.acd212.musicly.ui.common.BlurUtils
+import com.acd212.musicly.ui.common.Navigator
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -66,6 +68,10 @@ class NowPlayingActivity : BaseActivity() {
     private var remoteStatus: RemoteStatus = RemoteStatus.Empty
     private var coverJob: Job? = null
     private var blurJob: Job? = null
+    private var closeJob: Job? = null
+    private var progressJob: Job? = null
+    private var started = false
+    private var listenerRegistered = false
     private val blurCache = object : LruCache<String, Bitmap>(4) {}
     private var lastPosition = -1L
     private var lastTimerTitle: String? = null
@@ -83,9 +89,28 @@ class NowPlayingActivity : BaseActivity() {
         }
 
     private val playerListener = object : Player.Listener {
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = bindCurrent()
-        override fun onIsPlayingChanged(isPlaying: Boolean) = updatePlayPause()
-        override fun onPlaybackStateChanged(playbackState: Int) = updatePlayPause()
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            bindCurrent()
+            refreshProgress()
+            restartProgressLoop()
+        }
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            updatePlayPause()
+            refreshProgress()
+            restartProgressLoop()
+        }
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            updatePlayPause()
+            refreshProgress()
+            restartProgressLoop()
+        }
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            refreshProgress()
+        }
         override fun onRepeatModeChanged(repeatMode: Int) = updateModes()
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = updateModes()
         override fun onPlayerError(error: PlaybackException) {
@@ -103,7 +128,8 @@ class NowPlayingActivity : BaseActivity() {
         binding = ActivityNowPlayingBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        binding.toolbar.setNavigationOnClickListener { finish() }
+        binding.toolbar.setNavigationOnClickListener { goBack() }
+        onBackPressedDispatcher.addCallback(this) { goBack() }
         binding.toolbar.inflateMenu(R.menu.menu_now_playing)
         binding.toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -112,7 +138,7 @@ class NowPlayingActivity : BaseActivity() {
                     true
                 }
                 R.id.action_queue -> {
-                    startActivity(Intent(this, QueueActivity::class.java))
+                    Navigator.openQueue(this)
                     true
                 }
                 R.id.action_effects -> {
@@ -195,6 +221,7 @@ class NowPlayingActivity : BaseActivity() {
                 }
                 else -> player.play()
             }
+            refreshProgress()
         }
         binding.npPrevious.setOnClickListener { seekPrevious() }
         binding.npNext.setOnClickListener { seekNext() }
@@ -213,13 +240,32 @@ class NowPlayingActivity : BaseActivity() {
             }
         }
         binding.seekSlider.addOnChangeListener { _, value, fromUser ->
-            if (fromUser) controller?.seekTo(value.toLong())
+            if (fromUser) {
+                controller?.seekTo(value.toLong())
+                refreshProgress()
+            }
         }
 
         observeFavorites()
         observeRemoteStatus()
         connectController()
-        observeProgress()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        // El controller pudo haberse creado con la Activity ya detenida/parada.
+        registerPlayerListener()
+        refreshProgress()
+        restartProgressLoop()
+    }
+
+    override fun onStop() {
+        started = false
+        progressJob?.cancel()
+        progressJob = null
+        unregisterPlayerListener()
+        super.onStop()
     }
 
     override fun onResume() {
@@ -229,10 +275,13 @@ class NowPlayingActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
+        progressJob?.cancel()
+        progressJob = null
         coverJob?.cancel()
         blurJob?.cancel()
+        closeJob?.cancel()
         blurCache.evictAll()
-        controller?.removeListener(playerListener)
+        unregisterPlayerListener()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
         controllerFuture = null
@@ -243,13 +292,56 @@ class NowPlayingActivity : BaseActivity() {
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync()
         controllerFuture?.addListener({
-            controller = controllerFuture?.get()?.also { it.addListener(playerListener) }
-            if (controller?.currentMediaItem == null) {
-                finish()
-            } else {
+            if (isDestroyed) return@addListener
+            val connected = controllerFuture?.get()?.also {
+                if (started) {
+                    controller = it
+                    registerPlayerListener()
+                }
+            }
+            controller = connected
+            if (started) {
+                refreshProgress()
+                restartProgressLoop()
+            }
+            if (connected?.currentMediaItem != null) {
+                closeJob?.cancel()
                 bindCurrent()
+            } else {
+                // Margen breve por si el servicio aún está preparando el primer item.
+                closeJob?.cancel()
+                closeJob = lifecycleScope.launch {
+                    delay(1500)
+                    val player = controller ?: return@launch
+                    if (player.currentMediaItem != null) {
+                        bindCurrent()
+                    } else if (!player.isPlaying && player.playbackState != Player.STATE_BUFFERING) {
+                        finish()
+                    }
+                }
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun registerPlayerListener() {
+        val current = controller ?: return
+        if (listenerRegistered) return
+        current.addListener(playerListener)
+        listenerRegistered = true
+    }
+
+    private fun unregisterPlayerListener() {
+        if (!listenerRegistered) return
+        controller?.removeListener(playerListener)
+        listenerRegistered = false
+    }
+
+    private fun goBack() {
+        if (isTaskRoot) {
+            Navigator.openLibrary(this)
+        } else {
+            finish()
+        }
     }
 
     private fun observeFavorites() {
@@ -262,16 +354,32 @@ class NowPlayingActivity : BaseActivity() {
         }
     }
 
-    private fun observeProgress() {
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (true) {
-                    updateProgress()
-                    updateTimerMenu()
-                    delay(500)
-                }
+    /**
+     * Arranca/reinicia el sondeo de progreso solo si la pantalla está iniciada y
+     * hay reproducción activa. En pausa no se sondea: los cambios llegan por eventos.
+     */
+    private fun restartProgressLoop() {
+        progressJob?.cancel()
+        progressJob = null
+        if (!started) return
+        val player = controller ?: return
+        if (!player.isPlaying) return
+        progressJob = lifecycleScope.launch {
+            while (true) {
+                val current = controller
+                if (current == null || !current.isPlaying) break
+                updateProgress()
+                updateTimerMenu()
+                delay(500)
             }
         }
+    }
+
+    /** Refresca una sola vez barra, tiempos y menú del temporizador (sin programar sondeo). */
+    private fun refreshProgress() {
+        if (!started) return
+        updateProgress()
+        updateTimerMenu()
     }
 
     private fun observeRemoteStatus() {
@@ -288,6 +396,8 @@ class NowPlayingActivity : BaseActivity() {
         val player = controller ?: return
         val item = player.currentMediaItem ?: return
 
+        // Con item en pantalla ya no procede el auto-cierre diferido.
+        closeJob?.cancel()
         currentSongId = item.mediaId.toLongOrNull()
         val isLocal = currentSongId != null
         val isYouTube = item.mediaId.startsWith("yt:")
@@ -317,6 +427,8 @@ class NowPlayingActivity : BaseActivity() {
         updatePlayPause()
         updateModes()
         currentSongId?.let { id -> updateFavorite(viewModel.favoriteIds.value.contains(id)) }
+        refreshProgress()
+        restartProgressLoop()
     }
 
     private fun loadCover(item: MediaItem) {
@@ -478,11 +590,7 @@ class NowPlayingActivity : BaseActivity() {
             MainActivity.EXTRA_OPEN_ARTIST -> metadata.artist?.toString()
             else -> metadata.albumTitle?.toString()
         }?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        startActivity(
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(extra, value),
-        )
+        Navigator.openLibraryGroup(this, extra, value)
     }
 
     private fun onDownloadCurrent() {

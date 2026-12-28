@@ -54,6 +54,7 @@ class QueueActivity : BaseActivity() {
     private var currentEntries: List<QueueEntry> = emptyList()
     private var remoteStatus: RemoteStatus = RemoteStatus.Empty
     private var scrolledToCurrent = false
+    private var lastRefreshSignature: String? = null
     private var pendingBatch: List<YouTubeVideo> = emptyList()
     private var pendingSingle: QueueEntry? = null
 
@@ -147,11 +148,12 @@ class QueueActivity : BaseActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                app.remoteStatus.collect { status ->
-                    remoteStatus = status
-                    adapter.setRemoteStatus(status)
-                    refreshQueue()
-                }
+                app.remoteStatus
+                    .collect { status ->
+                        remoteStatus = status
+                        adapter.setRemoteStatus(status)
+                        refreshQueue()
+                    }
             }
         }
     }
@@ -193,15 +195,34 @@ class QueueActivity : BaseActivity() {
 
     private fun refreshQueue() {
         val player = controller ?: return
-        val manualFlags = (0 until player.mediaItemCount).map { index ->
-            QueueMarkers.isManual(player.getMediaItemAt(index))
-        }
-        val explicitFlags = (0 until player.mediaItemCount).map { index ->
-            QueueMarkers.isExplicit(player.getMediaItemAt(index))
-        }
+        val count = player.mediaItemCount
+        val items = List(count) { player.getMediaItemAt(it) }
+        val manualFlags = items.map { QueueMarkers.isManual(it) }
+        val explicitFlags = items.map { QueueMarkers.isExplicit(it) }
         val currentIndex = player.currentMediaItemIndex
+        val cloudReady = remoteStatus.cloudReady
+        // Firma del estado que afecta a la lista: temporizador (posición/progreso) y play/pausa
+        // no la alteran, así que no se reconstruye ni se vuelve a hacer diff innecesariamente.
+        val signature = buildString {
+            append(currentIndex)
+            append('|')
+            append(cloudReady)
+            for (i in 0 until count) {
+                append('|')
+                append(items[i].mediaId)
+                if (manualFlags[i]) append('m')
+                if (explicitFlags[i]) append('e')
+                if (SongMediaItems.isCloudStreaming(items[i])) append('s')
+                if (SongMediaItems.isCloudAvailable(items[i])) append('a')
+            }
+        }
+        if (signature == lastRefreshSignature) {
+            refreshIndicator()
+            return
+        }
+        lastRefreshSignature = signature
         val entries = QueueModel.visible(manualFlags, explicitFlags, currentIndex).map { index ->
-            val item = player.getMediaItemAt(index)
+            val item = items[index]
             val mediaKey = item.mediaId
             val isYouTube = mediaKey.startsWith("yt:")
             QueueEntry(

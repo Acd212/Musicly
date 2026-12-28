@@ -74,10 +74,11 @@ abstract class BaseActivity : AppCompatActivity() {
     }
 
     /**
-     * Añade a la vista raíz el espacio de status bar, navigation bar, display
-     * cutout y teclado. Debe llamarse una sola vez por vista raíz; guarda el
-     * padding original para no perder el definido en XML y evita doble padding
-     * si se invoca de nuevo.
+     * Añade a la vista raíz el espacio de status bar, navigation bar y display
+     * cutout. El teclado (IME) NO se aplica aquí: lo gestiona cada pantalla que
+     * lo necesite. Debe llamarse una sola vez por vista raíz; guarda el padding
+     * original para no perder el definido en XML y evita doble padding si se
+     * invoca de nuevo.
      */
     protected fun applySystemBarInsets(root: View) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
@@ -93,13 +94,12 @@ abstract class BaseActivity : AppCompatActivity() {
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val padding = InsetsPadding.from(
                 barsLeft = bars.left,
                 barsTop = bars.top,
                 barsRight = bars.right,
                 barsBottom = bars.bottom,
-                imeBottom = ime.bottom,
+                imeBottom = 0,
             ).applyTo(
                 initialLeft = initialLeft,
                 initialTop = initialTop,

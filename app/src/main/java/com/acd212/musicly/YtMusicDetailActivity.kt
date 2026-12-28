@@ -18,6 +18,7 @@ import com.acd212.musicly.databinding.ActivityYtmusicDetailBinding
 import com.acd212.musicly.playback.QueueMarkers
 import com.acd212.musicly.ui.common.BaseActivity
 import com.acd212.musicly.ui.common.MiniPlayerController
+import com.acd212.musicly.ui.common.Navigator
 import com.acd212.musicly.ui.downloads.DownloadRequestDialog
 import com.acd212.musicly.ui.youtube.YtMusicListAdapter
 import com.acd212.musicly.ui.youtube.YtMusicRow
@@ -97,7 +98,7 @@ class YtMusicDetailActivity : BaseActivity() {
         binding.toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.action_queue -> {
-                    startActivity(Intent(this, QueueActivity::class.java))
+                    Navigator.openQueue(this)
                     true
                 }
                 R.id.action_downloads -> {

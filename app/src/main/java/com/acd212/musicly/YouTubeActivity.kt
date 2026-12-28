@@ -14,6 +14,9 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -36,6 +39,7 @@ import com.acd212.musicly.databinding.ActivityYoutubeBinding
 import com.acd212.musicly.playback.PlaybackService
 import com.acd212.musicly.ui.common.BaseActivity
 import com.acd212.musicly.ui.common.MiniPlayerCoverLoader
+import com.acd212.musicly.ui.common.Navigator
 import com.acd212.musicly.ui.downloads.DownloadRequestDialog
 import com.acd212.musicly.ui.youtube.YtMusicContent
 import com.acd212.musicly.ui.youtube.YtMusicListAdapter
@@ -132,12 +136,23 @@ class YouTubeActivity : BaseActivity() {
         binding = ActivityYoutubeBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        // El IME solo empuja el contenedor de resultados (weight=1); la barra
+        // inferior y el mini reproductor quedan tapados por el teclado.
+        val resultContainer = binding.resultContainer
+        val resultPaddingBottom = resultContainer.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(resultContainer) { view, insets ->
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            view.updatePadding(bottom = if (imeBottom > 0) imeBottom else resultPaddingBottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(resultContainer)
+
         binding.toolbar.setNavigationOnClickListener { finish() }
         binding.toolbar.inflateMenu(R.menu.menu_ytmusic_actions)
         binding.toolbar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.action_queue -> {
-                    startActivity(Intent(this, QueueActivity::class.java))
+                    Navigator.openQueue(this)
                     true
                 }
                 R.id.action_add_all_to_queue -> {
@@ -311,8 +326,12 @@ class YouTubeActivity : BaseActivity() {
             miniCoverLoader.clear()
         }
         binding.miniPlayer.root.setOnClickListener {
-            startActivity(Intent(this, NowPlayingActivity::class.java))
+            Navigator.openPlayer(this)
         }
+
+        // El buscador no debe entrar enfocado: sin cursor parpadeando ni
+        // teclado visible al abrir el modo YouTube o al volver a Inicio.
+        binding.searchInput.clearFocus()
 
         observeState()
         connectController()
@@ -486,7 +505,9 @@ class YouTubeActivity : BaseActivity() {
         binding.loadingMoreContainer.visibility =
             if (state.loadingMore) View.VISIBLE else View.GONE
         if (state.tab != YtMusicTab.HOME) {
-            searchHistoryPopup?.dismiss()
+            // Al salir de Inicio, el buscador pierde el foco, se oculta el
+            // teclado y se cierra el desplegable de sugerencias.
+            hideKeyboard()
         }
 
         val chipId = when (state.searchFilter) {

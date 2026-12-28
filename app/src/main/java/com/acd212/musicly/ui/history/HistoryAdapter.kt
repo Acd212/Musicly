@@ -20,7 +20,7 @@ class HistoryAdapter(
     fun setRemoteStatus(status: RemoteStatus) {
         if (remoteStatus == status) return
         remoteStatus = status
-        notifyDataSetChanged()
+        notifyItemRangeChanged(0, itemCount)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {

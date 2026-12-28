@@ -34,12 +34,12 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.acd212.musicly.MusiclyApp
-import com.acd212.musicly.NowPlayingActivity
 import com.acd212.musicly.R
 import com.acd212.musicly.data.cloud.buildPlaybackDataSourceFactory
 import com.acd212.musicly.data.local.Song
 import com.acd212.musicly.data.youtube.YouTubeHttp
 import com.acd212.musicly.ui.queue.QueueModel
+import com.acd212.musicly.ui.common.Navigator
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -416,8 +416,7 @@ class PlaybackService : MediaSessionService() {
         val openAppIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, NowPlayingActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            Navigator.playerIntent(this),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val closeButton = CommandButton.Builder()

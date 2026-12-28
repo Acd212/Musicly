@@ -33,7 +33,7 @@ class SongAdapter(
     fun setRemoteStatus(status: RemoteStatus) {
         if (remoteStatus == status) return
         remoteStatus = status
-        notifyDataSetChanged()
+        notifyItemRangeChanged(0, itemCount)
     }
 
     /** Marca la canción actual del reproductor (marco + icono de reproducción/pausa). */

@@ -34,6 +34,19 @@ class InsetsPaddingTest {
     }
 
     @Test
+    fun `root ignora el IME y solo aplica las barras del sistema`() {
+        val padding = InsetsPadding.from(
+            barsLeft = 0,
+            barsTop = 24,
+            barsRight = 0,
+            barsBottom = 48,
+            imeBottom = 0,
+        )
+        assertEquals(24, padding.top)
+        assertEquals(48, padding.bottom)
+    }
+
+    @Test
     fun `applyTo suma al padding inicial`() {
         val padding = InsetsPadding.from(
             barsLeft = 0,

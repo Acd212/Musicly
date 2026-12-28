@@ -33,7 +33,7 @@ class SongCardAdapter(
     fun setRemoteStatus(status: RemoteStatus) {
         if (remoteStatus == status) return
         remoteStatus = status
-        notifyDataSetChanged()
+        notifyItemRangeChanged(0, itemCount)
     }
 
     fun setNowPlaying(mediaKey: String?, isPlaying: Boolean) {

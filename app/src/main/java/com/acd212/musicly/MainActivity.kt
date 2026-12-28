@@ -19,6 +19,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import com.acd212.musicly.ui.common.BaseActivity
+import com.acd212.musicly.ui.common.Navigator
 import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
@@ -102,6 +103,10 @@ class MainActivity : BaseActivity() {
     private var pendingDeleteSong: Song? = null
     private var pendingSdDeleteSong: Song? = null
 
+    // Evita reescanear y redibujar en exceso al volver a la pantalla.
+    private var lastScanStartedAt: Long = 0L
+    private var lastRenderedSignature: Any? = null
+
     private val sdTreeDeleteLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             val song = pendingSdDeleteSong
@@ -172,6 +177,9 @@ class MainActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // El foco inicial queda en el root (focusableInTouchMode en el layout):
+        // evita que el buscador arranque enfocado con el cursor parpadeando.
+        binding.searchInput.clearFocus()
 
         adapter = SongAdapter(
             scope = lifecycleScope,
@@ -277,7 +285,7 @@ class MainActivity : BaseActivity() {
                     true
                 }
                 R.id.action_queue -> {
-                    startActivity(Intent(this, QueueActivity::class.java))
+                    Navigator.openQueue(this)
                     true
                 }
                 R.id.action_downloads -> {
@@ -314,7 +322,7 @@ class MainActivity : BaseActivity() {
         binding.miniPlayer.miniNext.setOnClickListener { seekNext() }
         binding.miniPlayer.miniClose.setOnClickListener { closeMiniPlayer() }
         binding.miniPlayer.root.setOnClickListener {
-            startActivity(Intent(this, NowPlayingActivity::class.java))
+            Navigator.openPlayer(this)
         }
 
         requestNotificationPermissionIfNeeded()
@@ -341,11 +349,26 @@ class MainActivity : BaseActivity() {
         intent?.removeExtra(EXTRA_OPEN_ALBUM)
     }
 
+    private fun requestScan() {
+        val now = System.currentTimeMillis()
+        val recently = now - lastScanStartedAt in 0 until SCAN_DEBOUNCE_MS
+        if (viewModel.scanning.value || recently) return
+        lastScanStartedAt = now
+        viewModel.scan()
+    }
+
+    private fun requestScanForce() {
+        val now = System.currentTimeMillis()
+        if (viewModel.scanning.value) return
+        lastScanStartedAt = now
+        viewModel.scan()
+    }
+
     override fun onResume() {
         super.onResume()
         // Refresca la biblioteca al volver a la app para detectar música nueva o eliminada.
         if (hasAudioPermission()) {
-            viewModel.scan()
+            requestScan()
             maybeRequestAllFilesAccess()
         }
     }
@@ -397,12 +420,12 @@ class MainActivity : BaseActivity() {
     }
 
     private fun ensurePermissionAndScan() {
-        if (hasAudioPermission()) viewModel.scan() else permissionLauncher.launch(requiredPermissions())
+        if (hasAudioPermission()) requestScanForce() else permissionLauncher.launch(requiredPermissions())
     }
 
     private fun onPermissionGranted() {
         binding.permissionMessage.visibility = View.GONE
-        viewModel.scan()
+        requestScanForce()
     }
 
     private fun showPermissionDenied() {
@@ -431,9 +454,11 @@ class MainActivity : BaseActivity() {
     private fun refreshDisplayedSongs() {
         val inCloud = viewModel.cloudLocation.value != null
         val list = if (inCloud) cloudSongsList else librarySongsList
-        currentSongs = list
-        adapter.submitList(list)
-        cardAdapter.submitList(list)
+        if (currentSongs !== list) {
+            currentSongs = list
+            adapter.submitList(list)
+            cardAdapter.submitList(list)
+        }
         renderMode()
     }
 
@@ -513,10 +538,36 @@ class MainActivity : BaseActivity() {
         val playlistsMode = tab == LibraryTab.PLAYLISTS
         val showingGroups = !songsMode && !playlistsMode && selection == null && !inCloud
 
+        // Si nada de lo que pinta el modo actual ha cambiado, no se redibuja.
+        val cards = songsMode && selection == null && !inCloud &&
+            (application as MusiclyApp).settings.libraryViewMode == AppSettings.VIEW_CARDS
+        val signature = RenderSignature(
+            tab = tab,
+            selection = selection,
+            cloud = cloud,
+            cards = cards,
+            filter = viewModel.filter.value,
+            query = viewModel.queryText.value,
+            currentSongs = currentSongs,
+            librarySongsSize = librarySongsList.size,
+            cloudSongsSize = cloudSongsList.size,
+            groupCount = currentGroups.size,
+            cloudSubfolderCount = cloudSubfolders.size,
+            playlistCount = playlistsViewModel.playlists.value.size,
+        )
+        if (lastRenderedSignature == signature) return
+        lastRenderedSignature = signature
+
         binding.filterChipsScroll.visibility =
             if (songsMode && selection == null) View.VISIBLE else View.GONE
         binding.searchLayout.visibility =
             if (playlistsMode || inCloud) View.GONE else View.VISIBLE
+        // Al ocultar la barra de búsqueda, quitarle el foco y cerrar el teclado
+        // para que al volver a mostrarse no quede enfocada automáticamente.
+        if (playlistsMode || inCloud) {
+            binding.searchInput.clearFocus()
+            hideKeyboard()
+        }
         binding.fabNewPlaylist.visibility = if (playlistsMode) View.VISIBLE else View.GONE
         binding.groupHeader.visibility =
             if (selection != null || inCloud) View.VISIBLE else View.GONE
@@ -529,8 +580,6 @@ class MainActivity : BaseActivity() {
             if (inCloud || selection != null) currentSongs.size.toString() else ""
 
         // Lista o tarjetas (solo en la pestaña Canciones sin grupo abierto).
-        val cards = songsMode && selection == null && !inCloud &&
-            (application as MusiclyApp).settings.libraryViewMode == AppSettings.VIEW_CARDS
         val targetAdapter: androidx.recyclerview.widget.RecyclerView.Adapter<*> = when {
             inCloud -> cloudConcatAdapter
             cards -> cardAdapter
@@ -593,6 +642,10 @@ class MainActivity : BaseActivity() {
             else -> songs.size
         }
         val empty = itemCount == 0
+        // El botón de escanear solo se oculta con el estado vacío; se restaura al haber contenido.
+        if (!empty) {
+            binding.scanButton.visibility = View.VISIBLE
+        }
         binding.emptyState.visibility = if (empty) View.VISIBLE else View.GONE
         binding.songList.visibility = if (inCloud) {
             if (itemCount > 0) View.VISIBLE else View.GONE
@@ -656,7 +709,23 @@ class MainActivity : BaseActivity() {
     companion object {
         const val EXTRA_OPEN_ARTIST = "open_artist"
         const val EXTRA_OPEN_ALBUM = "open_album"
+        private const val SCAN_DEBOUNCE_MS = 3_000L
     }
+
+    private data class RenderSignature(
+        val tab: LibraryTab,
+        val selection: GroupSelection?,
+        val cloud: CloudLocation?,
+        val cards: Boolean,
+        val filter: LibraryFilter,
+        val query: String,
+        val currentSongs: List<SongListItem>,
+        val librarySongsSize: Int,
+        val cloudSongsSize: Int,
+        val groupCount: Int,
+        val cloudSubfolderCount: Int,
+        val playlistCount: Int,
+    )
 
     private fun hideKeyboard() {
         val imm = getSystemService(InputMethodManager::class.java) ?: return
@@ -1341,11 +1410,11 @@ class MainActivity : BaseActivity() {
                         (application as MusiclyApp).cloudRepository.deleteDownloadedCopy(song)
                     }
                 }
-                viewModel.scan()
+                requestScanForce()
                 Snackbar.make(binding.root, R.string.song_deleted, Snackbar.LENGTH_SHORT).show()
             }
         } else {
-            viewModel.scan()
+            requestScanForce()
             Snackbar.make(binding.root, R.string.song_deleted, Snackbar.LENGTH_SHORT).show()
         }
     }

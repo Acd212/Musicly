@@ -19,7 +19,7 @@ val keystoreProperties = Properties().apply {
 val newPipeVersion = "v0.27.1"
 
 // Versión de la app: única fuente para versionName y nombre del APK.
-val appVersionName = "3.7"
+val appVersionName = "3.7.1"
 
 android {
     namespace = "com.acd212.musicly"
@@ -30,7 +30,7 @@ android {
         applicationId = "com.acd212.musicly"
         minSdk = 24
         targetSdk = 36
-        versionCode = 17
+        versionCode = 18
         versionName = appVersionName
 
         resValue("string", "newpipe_version", newPipeVersion)
@@ -112,6 +112,8 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 

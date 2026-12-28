@@ -3,6 +3,7 @@ package com.acd212.musicly.ui.playlists
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.ViewGroup
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.acd212.musicly.R
 import com.acd212.musicly.data.cloud.RemoteStatus
@@ -28,23 +29,62 @@ class PlaylistEntryAdapter(
     fun setRemoteStatus(status: RemoteStatus) {
         if (remoteStatus == status) return
         remoteStatus = status
-        notifyDataSetChanged()
+        notifyItemRangeChanged(0, itemCount)
     }
 
     fun submit(newItems: List<PlaylistEntry>) {
         if (items == newItems) return
+        val oldItems = items.toList()
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = oldItems.size
+
+            override fun getNewListSize(): Int = newItems.size
+
+            override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                mediaKey(oldItems[oldItemPosition]) == mediaKey(newItems[newItemPosition])
+
+            override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                oldItems[oldItemPosition] == newItems[newItemPosition]
+        })
         items.clear()
         items.addAll(newItems)
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     /** Marca la entrada actual. Local: id; YouTube: `yt:<videoId>`. */
     fun setNowPlaying(mediaKey: String?, isPlaying: Boolean) {
         if (currentMediaKey == mediaKey && this.isPlaying == isPlaying) return
+        val previousKey = currentMediaKey
+        val wasPlaying = this.isPlaying
         currentMediaKey = mediaKey
         this.isPlaying = isPlaying
-        notifyDataSetChanged()
+        if (angleKey(previousKey) != angleKey(mediaKey) || wasPlaying != isPlaying) {
+            items.forEachIndexed { index, entry ->
+                val key = mediaKey(entry)
+                if (key == previousKey || key == mediaKey) {
+                    notifyItemChanged(index, PAYLOAD_NOW_PLAYING)
+                }
+            }
+        }
     }
+
+    override fun onBindViewHolder(
+        holder: ViewHolder,
+        position: Int,
+        payloads: MutableList<Any>,
+    ) {
+        if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_NOW_PLAYING }) {
+            holder.bindNowPlaying(items.getOrNull(position))
+        } else {
+            super.onBindViewHolder(holder, position, payloads)
+        }
+    }
+
+    companion object {
+        private const val PAYLOAD_NOW_PLAYING = "now_playing"
+    }
+
+    private fun angleKey(key: String?): String? = key
 
     private fun mediaKey(entry: PlaylistEntry): String = when (entry) {
         is PlaylistEntry.Local -> entry.song.mediaId.toString()
@@ -82,9 +122,9 @@ class PlaylistEntryAdapter(
         private val binding: ItemPlaylistSongBinding,
     ) : RecyclerView.ViewHolder(binding.root) {
 
-        fun bind(entry: PlaylistEntry) {
+        fun bindNowPlaying(entry: PlaylistEntry?) {
             val context = binding.root.context
-            val isCurrent = mediaKey(entry) == currentMediaKey
+            val isCurrent = entry != null && mediaKey(entry) == currentMediaKey
             binding.songCurrent.visibility = if (isCurrent) android.view.View.VISIBLE else android.view.View.GONE
             if (isCurrent) {
                 binding.songCurrent.setImageResource(
@@ -96,6 +136,11 @@ class PlaylistEntryAdapter(
             } else {
                 binding.songCurrent.contentDescription = null
             }
+        }
+
+        fun bind(entry: PlaylistEntry) {
+            val context = binding.root.context
+            bindNowPlaying(entry)
             var reason: com.acd212.musicly.data.cloud.UnavailableReason? = null
             when (entry) {
                 is PlaylistEntry.Local -> {

@@ -73,8 +73,10 @@ class UpdateChecker {
 
     /**
      * Descarga el APK a [target] con progreso 0..100.
-     * Escribe primero en `target.part`, comprueba tamaño y SHA-256 y solo
-     * renombra al terminar correctamente. En cualquier error borra el parcial.
+     * Exige que [UpdateInfo.sha256] publique un SHA-256 válido: sin él la
+     * descarga se aborta antes de empezar. Escribe primero en `target.part`,
+     * comprueba tamaño y SHA-256 y solo renombra al terminar correctamente.
+     * En cualquier error borra el parcial.
      */
     suspend fun download(
         info: UpdateInfo,
@@ -86,6 +88,10 @@ class UpdateChecker {
         target.parentFile?.mkdirs()
         part.delete()
         try {
+            // La verificación de integridad es obligatoria: sin un SHA-256
+            // publicado y con formato válido no se descarga nada.
+            val expected = normalizeSha256(info.sha256)
+                ?: error("La actualización no publica un SHA-256 válido; se cancela la descarga")
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Musicly")
@@ -127,10 +133,13 @@ class UpdateChecker {
                 if (info.size != null && downloaded != info.size) {
                     error("Tamaño del APK distinto al publicado")
                 }
-                val expected = info.sha256?.lowercase()
-                if (expected != null) {
-                    val actual = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (actual != expected) error("La firma del APK no coincide")
+                val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!MessageDigest.isEqual(
+                        actual.toByteArray(Charsets.US_ASCII),
+                        expected.toByteArray(Charsets.US_ASCII),
+                    )
+                ) {
+                    error("La firma del APK no coincide")
                 }
             }
             if (!part.renameTo(target)) {
@@ -155,10 +164,26 @@ class UpdateChecker {
         return 0
     }
 
+    /**
+     * Normaliza el SHA-256 publicado (minúsculas, sin prefijo `sha256:`) y
+     * lo devuelve si tiene 64 caracteres hexadecimales; null en otro caso.
+     */
+    internal fun normalizeSha256(digest: String?): String? {
+        val value = digest?.trim()
+            ?.removePrefix("sha256:")
+            ?.removePrefix("SHA256:")
+            ?.trim()
+            ?.lowercase()
+            ?: return null
+        if (value.length != SHA256_HEX_LENGTH) return null
+        return value.takeIf { it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+    }
+
     private companion object {
         const val RELEASES_URL = "https://api.github.com/repos/Acd212/Musicly/releases/latest"
         const val MAX_APK_BYTES = 150 * MB
         const val MAX_JSON_BYTES = 2 * MB
+        const val SHA256_HEX_LENGTH = 64
     }
 }
 
