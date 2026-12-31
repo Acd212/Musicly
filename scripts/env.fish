@@ -3,11 +3,7 @@
 set -l _script_dir (dirname (status filename))
 set -gx PROJECT_ROOT (realpath $_script_dir/..)
 
-if not set -q TOOLS_DIR
-    set -gx TOOLS_DIR $HOME/Herramientas
-end
-
-if not set -q ANDROID_HOME; and test -d $TOOLS_DIR/android-sdk
+if not set -q ANDROID_HOME; and set -q TOOLS_DIR; and test -d $TOOLS_DIR/android-sdk
     set -gx ANDROID_HOME $TOOLS_DIR/android-sdk
 end
 if not set -q ANDROID_HOME
@@ -16,7 +12,7 @@ end
 set -gx ANDROID_SDK_ROOT $ANDROID_HOME
 
 # No usar JDK 27: el SDK de Android necesita JDK 21.
-if test -d $TOOLS_DIR/jdk-21
+if not set -q JAVA_HOME; and set -q TOOLS_DIR; and test -d $TOOLS_DIR/jdk-21
     set -gx JAVA_HOME $TOOLS_DIR/jdk-21
 end
 

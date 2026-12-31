@@ -14,6 +14,11 @@ Reproductor de música local para Android con YouTube Music anónimo, búsqueda 
 
 No se publica en Play Store; se distribuye como APK firmado por sideload.
 
+### Novedades 3.7.2
+
+- Nuevo identificador de paquete `com.acd212.musicly`: al ser distinto del anterior, se instala como app independiente (reinstalación limpia).
+- Limpieza de scripts de entorno para no depender de rutas locales.
+
 ### Novedades 3.7.1
 
 - Navegación entre pantallas centralizada con `Navigator` (`singleTop`/`singleTask`/`REORDER_TO_FRONT`): al volver desde una notificación se abre la biblioteca y el reproductor ya no se cierra solo al cambiar de pista (auto-cierre corregido con un margen cancelable).
@@ -109,8 +114,8 @@ scripts/compilar assembleDebug
 scripts/compilar assembleRelease
 ```
 
-El APK queda en `APK/` con la versión en el nombre (`Musicly-3.7.1.apk` en release,
-`Musicly-3.7.1-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
+El APK queda en `APK/` con la versión en el nombre (`Musicly-3.7.2.apk` en release,
+`Musicly-3.7.2-debug.apk` en debug) y la salida intermedia en `Cache/` (regenerable).
 
 ## Licencia
 

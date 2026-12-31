@@ -3,15 +3,15 @@
 # Detecta las herramientas locales; se puede sobrescribir con variables de entorno.
 export PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# SDK/JDK propios del entorno de desarrollo de este proyecto, si existen.
-TOOLS_DIR="${TOOLS_DIR:-$HOME/Herramientas}"
-if [[ -z "${ANDROID_HOME:-}" && -d "$TOOLS_DIR/android-sdk" ]]; then
+# SDK/JDK propios del entorno de desarrollo, si existen.
+# Se puede apuntar a un directorio de herramientas propio con TOOLS_DIR.
+if [[ -z "${ANDROID_HOME:-}" && -n "${TOOLS_DIR:-}" && -d "$TOOLS_DIR/android-sdk" ]]; then
     export ANDROID_HOME="$TOOLS_DIR/android-sdk"
 fi
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 # No usar JDK 27: el SDK de Android necesita JDK 21.
-if [[ -d "$TOOLS_DIR/jdk-21" ]]; then
+if [[ -z "${JAVA_HOME:-}" && -n "${TOOLS_DIR:-}" && -d "$TOOLS_DIR/jdk-21" ]]; then
     export JAVA_HOME="$TOOLS_DIR/jdk-21"
 fi
 
